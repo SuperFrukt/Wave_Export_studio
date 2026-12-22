@@ -203,6 +203,22 @@
 
     if (menuId === 'help') {
       return [
+        cmdItem('help.logs', 'Журнал работы и экспорт логов...'),
+        cmdItem('help.report_bug', 'Сообщить об ошибке разработчику...'),
+        {
+          type: 'action',
+          icon: '📂',
+          label: 'Открыть папку логов',
+          onClick: () => {
+            closeMenu();
+            if (root.pywebview?.api?.open_logs_folder) {
+              root.pywebview.api.open_logs_folder().catch(() => {});
+            } else {
+              ES.showStatus?.('Папка логов доступна в настольном приложении');
+            }
+          },
+        },
+        { type: 'separator' },
         {
           type: 'action',
           icon: '⌨',

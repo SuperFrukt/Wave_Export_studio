@@ -9,7 +9,9 @@
 from __future__ import annotations
 import base64
 import io
+import logging
 import os
+import time
 from typing import Dict, Optional, Tuple
 
 import matplotlib
@@ -26,6 +28,8 @@ from export_studio.engine.widget_renderers import (
     create_default_widget_renderers,
 )
 from export_studio.template_schema import LayoutTemplate, WidgetConfig, WidgetType
+
+logger = logging.getLogger(__name__)
 
 
 class StudioRenderer:
@@ -81,6 +85,7 @@ class StudioRenderer:
         """
         Главный метод: рендерит полный снимок по шаблону в PIL.Image (RGBA).
         """
+        t0 = time.perf_counter()
         canvas_cfg = template.canvas
         palette = get_theme_palette(canvas_cfg.theme)
 
@@ -100,14 +105,24 @@ class StudioRenderer:
             snapshots=snapshots or {},
         )
 
+        visible_count = 0
         for widget in sorted(template.widgets, key=lambda w: w.z_order):
             if not widget.visible:
                 continue
+            visible_count += 1
             self._render_widget_card(master_img, draw, widget, palette)
             renderer = self._widget_renderers.get(widget.widget_type)
             if renderer is not None:
                 renderer.render(ctx, widget)
 
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        logger.debug(
+            "Headless-рендер завершён: %sx%s, виджетов=%s, время=%.1f мс",
+            canvas_cfg.width,
+            canvas_cfg.height,
+            visible_count,
+            elapsed_ms,
+        )
         return master_img
 
     @staticmethod
@@ -308,6 +323,7 @@ class StudioRenderer:
         else:
             img.save(output_path, "PNG")
 
+        logger.info("Изображение сохранено: %s (format=%s, size=%sx%s)", output_path, fmt_upper, img.width, img.height)
         return output_path
 
     def export_image_data_url(
@@ -324,7 +340,10 @@ class StudioRenderer:
     def copy_image_data_url_to_clipboard(self, data_url: str) -> bool:
         """Копирует WYSIWYG-снимок холста (data URL) в системный буфер обмена."""
         img = self.decode_data_url(data_url)
-        return self._clipboard.copy_image(img)
+        ok = self._clipboard.copy_image(img)
+        if not ok:
+            logger.warning("Не удалось скопировать WYSIWYG-изображение в буфер обмена")
+        return ok
 
     def export_to_file(
         self,
@@ -364,4 +383,7 @@ class StudioRenderer:
     ) -> bool:
         """Копирует готовое изображение в системный буфер обмена через ClipboardAdapter."""
         img = self.render(snapshot, template, snapshots=snapshots)
-        return self._clipboard.copy_image(img)
+        ok = self._clipboard.copy_image(img)
+        if not ok:
+            logger.warning("Не удалось скопировать отрендеренное изображение в буфер обмена")
+        return ok

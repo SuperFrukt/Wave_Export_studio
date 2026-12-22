@@ -484,6 +484,50 @@ setTimeout(() => {{
         res = subprocess.run([node_bin, "-e", js_test], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"JS unit-тест курсоров/LOD упал:\n{res.stderr}")
 
+    def test_client_logger_with_node(self):
+        """Unit-тесты для static/js/core/logger.js (буфер, форвардинг, защита от рекурсии)."""
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js не установлен в системе")
+
+        logger_path = os.path.join(self.static_dir, "js", "core", "logger.js").replace("\\", "/")
+        js_test = f"""
+const assert = require('node:assert/strict');
+globalThis.window = globalThis;
+globalThis.document = {{
+  getElementById: () => null,
+}};
+const forwarded = [];
+globalThis.window.pywebview = {{
+  api: {{
+    log_client_event(level, source, message, details) {{
+      forwarded.push({{ level, source, message, details }});
+      // Имитация ошибки внутри IPC — не должна вызывать бесконечную рекурсию
+      console.error('nested inside ipc');
+      return Promise.resolve({{ success: true, counts: {{ errors: 1, warnings: 1 }} }});
+    }},
+  }},
+}};
+const logger = require({logger_path!r});
+logger.init();
+logger.warn('ui', 'тестовое предупреждение');
+logger.error('plot', 'тестовая ошибка', 'stack trace');
+
+const errs = logger.getLocalEntries('ERROR');
+assert.equal(errs.length, 1);
+assert.equal(errs[0].message, 'тестовая ошибка');
+
+// nested console.error внутри forwarding не должен был породить ещё один forward
+assert.equal(forwarded.length, 3); // init INFO + warn + error
+assert.equal(forwarded[2].level, 'ERROR');
+assert.equal(forwarded[2].source, 'plot');
+
+logger.clearLocal();
+assert.equal(logger.getCounts().buffered, 0);
+"""
+        res = subprocess.run([node_bin, "-e", js_test], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"JS unit-тест logger.js упал:\n{res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

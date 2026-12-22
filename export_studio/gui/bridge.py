@@ -53,6 +53,24 @@ from export_studio.engine.signal_scale import (
     calculate_auto_y_limits as _calc_auto_y_limits,
     parse_si_value as _parse_si_value,
 )
+from export_studio.logging_setup import (
+    get_log_dir,
+    get_log_file_path,
+    get_logger,
+    get_ring_buffer,
+)
+from export_studio.diagnostics import (
+    build_markdown_report,
+    collect_system_info,
+    default_diagnostics_filename,
+    export_diagnostics_bundle,
+    load_diagnostics_config,
+    open_github_issue_in_browser,
+    open_logs_directory,
+    send_report_to_endpoint,
+)
+
+logger = get_logger("gui.bridge")
 
 
 class StudioBridgeApi:
@@ -253,6 +271,15 @@ class StudioBridgeApi:
                 log_x=bool(log_x),
                 log_y=bool(log_y),
             )
+            logger.debug(
+                "LOD запрос: snapshot=%s, trace=%s, window=%s/%s, rendered=%s, decimated=%s",
+                snapshot_id,
+                trace_id,
+                dec.window_points,
+                dec.total_points,
+                len(dec.x),
+                dec.is_decimated,
+            )
             return {
                 "success": True,
                 "x_data": array_to_json_list(dec.x),
@@ -263,6 +290,7 @@ class StudioBridgeApi:
                 "is_decimated": bool(dec.is_decimated),
             }
         except Exception as e:
+            logger.exception("Ошибка расчёта LOD для кривой '%s'", trace_id)
             return {"success": False, "error": str(e)}
 
     def get_trace_y_at_x(
@@ -279,6 +307,7 @@ class StudioBridgeApi:
             y_val = interpolate_trace_y(trace.x_data, trace.y_data, float(x_value))
             return {"success": True, "y": y_val}
         except Exception as e:
+            logger.exception("Ошибка интерполяции Y(x) для кривой '%s'", trace_id)
             return {"success": False, "error": str(e)}
 
     def get_snapshot_data(self) -> Dict[str, Any]:
@@ -350,12 +379,14 @@ class StudioBridgeApi:
             for name, snap in loaded_items:
                 sid = self.add_snapshot(snap, name=name, make_active=False)
                 added_ids.append(sid)
+            logger.info("Импорт снимков из файла '%s': добавлено %s", file_path, added_ids)
             return {
                 "success": True,
                 "added_ids": added_ids,
                 "snapshots_state": self.get_snapshots_state(),
             }
         except Exception as e:
+            logger.exception("Ошибка импорта снимка из файла: %s", file_path)
             return {"success": False, "error": str(e)}
 
     def set_active_snapshot(self, snapshot_id: str) -> Dict[str, Any]:
@@ -364,6 +395,7 @@ class StudioBridgeApi:
             return {"success": False, "error": f"Снимок '{snapshot_id}' не найден"}
         self.active_snapshot_id = snapshot_id
         self.snapshot = self.snapshots[snapshot_id]
+        logger.info("Активный снимок изменён на '%s'", snapshot_id)
         return {"success": True, "snapshots_state": self.get_snapshots_state()}
 
     def rename_snapshot(self, snapshot_id: str, new_name: str) -> Dict[str, Any]:
@@ -374,6 +406,7 @@ class StudioBridgeApi:
         if not clean:
             return {"success": False, "error": "Имя снимка не может быть пустым"}
         self.snapshot_names[snapshot_id] = clean
+        logger.info("Снимок '%s' переименован в '%s'", snapshot_id, clean)
         return {"success": True, "snapshots_state": self.get_snapshots_state()}
 
     def delete_snapshot(self, snapshot_id: str) -> Dict[str, Any]:
@@ -390,6 +423,7 @@ class StudioBridgeApi:
             self.active_snapshot_id = next(iter(self.snapshots))
             self.snapshot = self.snapshots[self.active_snapshot_id]
 
+        logger.info("Снимок '%s' удалён из проекта", snapshot_id)
         return {"success": True, "snapshots_state": self.get_snapshots_state()}
 
     def get_template(self) -> Dict[str, Any]:
@@ -409,8 +443,10 @@ class StudioBridgeApi:
                 d = template_json_or_dict
 
             self.template = LayoutTemplate.from_dict(d)
+            logger.debug("Шаблон обновлён: %s (виджетов=%s)", self.template.template_id, len(self.template.widgets))
             return {"success": True, "template_id": self.template.template_id}
         except Exception as e:
+            logger.exception("Ошибка валидации/сохранения шаблона")
             return {"success": False, "error": str(e)}
 
     # ── 2. ПРЕСЕТЫ И ТЕМЫ ───────────────────────────────────────────────────
@@ -481,8 +517,10 @@ class StudioBridgeApi:
         try:
             with open(file_path, "w", encoding="utf-8") as f:
                 f.write(self.template.to_json(indent=2))
+            logger.info("Шаблон сохранён в файл: %s", file_path)
             return {"success": True, "path": file_path}
         except Exception as e:
+            logger.exception("Ошибка сохранения шаблона в файл: %s", file_path)
             return {"success": False, "error": str(e)}
 
     def load_template_file(self, file_path: Optional[str] = None) -> Dict[str, Any]:
@@ -506,8 +544,10 @@ class StudioBridgeApi:
         try:
             with open(file_path, "r", encoding="utf-8") as f:
                 self.template = LayoutTemplate.from_json(f.read())
+            logger.info("Шаблон загружен из файла: %s", file_path)
             return {"success": True, "template": self.template.to_dict(), "path": file_path}
         except Exception as e:
+            logger.exception("Ошибка загрузки шаблона из файла: %s", file_path)
             return {"success": False, "error": str(e)}
 
     # ── 3B. УПРАВЛЕНИЕ ПРОЕКТАМИ (.esproj) ───────────────────────────────────
@@ -551,6 +591,7 @@ class StudioBridgeApi:
         else:
             self.template = copy.deepcopy(create_standard_scope_preset())
         self.set_project_dirty(False, "Без имени")
+        logger.info("Создан новый проект (preset=%s)", preset_id or "default")
         return {
             "success": True,
             "path": None,
@@ -629,6 +670,7 @@ class StudioBridgeApi:
         try:
             return self._write_project_bundle(target, template_data, editor_state, thumbnail_data_url)
         except Exception as e:
+            logger.exception("Ошибка сохранения проекта: %s", target)
             return {"success": False, "error": str(e)}
 
     def save_project_as(
@@ -660,6 +702,7 @@ class StudioBridgeApi:
         try:
             return self._write_project_bundle(file_path, template_data, editor_state, thumbnail_data_url)
         except Exception as e:
+            logger.exception("Ошибка сохранения проекта как: %s", file_path)
             return {"success": False, "error": str(e)}
 
     def open_project(self, file_path: Optional[str] = None) -> Dict[str, Any]:
@@ -699,6 +742,7 @@ class StudioBridgeApi:
                 "recent": self.recent_projects.list_recent(),
             }
         except Exception as e:
+            logger.exception("Ошибка открытия проекта: %s", file_path)
             return {"success": False, "error": str(e)}
 
     def get_recent_projects(self) -> Dict[str, Any]:
@@ -763,8 +807,10 @@ class StudioBridgeApi:
                 saved_path = self.renderer.export_to_file(
                     self.snapshot, self.template, output_path, format=fmt, snapshots=self.snapshots
                 )
+            logger.info("Экспорт выполнен (%s, wysiwyg=%s): %s", fmt, bool(image_data_url), saved_path)
             return {"success": True, "path": saved_path}
         except Exception as e:
+            logger.exception("Ошибка экспорта файла (%s): %s", fmt, output_path)
             return {"success": False, "error": str(e)}
 
     def copy_to_clipboard(
@@ -790,8 +836,10 @@ class StudioBridgeApi:
                 ok = self.renderer.copy_to_clipboard(
                     self.snapshot, self.template, snapshots=self.snapshots
                 )
+            logger.info("Копирование в буфер обмена (wysiwyg=%s): ok=%s", bool(image_data_url), ok)
             return {"success": ok, "message": "Скопировано в буфер обмена" if ok else "Ошибка буфера"}
         except Exception as e:
+            logger.exception("Ошибка копирования в буфер обмена")
             return {"success": False, "error": str(e)}
 
     # ── 5. ПРЕОБРАЗОВАНИЕ СИГНАЛОВ И ШКАЛ ───────────────────────────────────
@@ -826,6 +874,7 @@ class StudioBridgeApi:
                 data = json.load(f)
             return {"success": True, "layout": data if isinstance(data, dict) else None}
         except Exception as e:
+            logger.exception("Ошибка чтения раскладки UI: %s", self.ui_layout_path)
             return {"success": False, "error": str(e), "layout": None}
 
     def save_ui_layout(self, layout_data: Union[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -854,6 +903,202 @@ class StudioBridgeApi:
                 json.dump(merged, f, ensure_ascii=False, indent=2)
             return {"success": True, "path": self.ui_layout_path}
         except Exception as e:
+            logger.exception("Ошибка сохранения раскладки UI: %s", self.ui_layout_path)
             return {"success": False, "error": str(e)}
+
+    # ── 7. ЛОГИРОВАНИЕ, ЭКСПОРТ ЛОГОВ И ОТПРАВКА ОТЧЁТОВ ────────────────────
+
+    def log_client_event(
+        self,
+        level: str = "INFO",
+        source: str = "web",
+        message: str = "",
+        details: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Принимает событие/ошибку из JS-интерфейса и записывает в единый журнал."""
+        import logging
+
+        lvl_map = {
+            "DEBUG": logging.DEBUG,
+            "INFO": logging.INFO,
+            "WARN": logging.WARNING,
+            "WARNING": logging.WARNING,
+            "ERROR": logging.ERROR,
+            "CRITICAL": logging.CRITICAL,
+        }
+        lvl_no = lvl_map.get(str(level or "INFO").upper(), logging.INFO)
+        clean_src = str(source or "web").replace(" ", "_")[:40]
+        web_logger = get_logger(f"web.{clean_src}")
+        extra = {"log_source": "web"}
+        if details:
+            extra["details"] = str(details)
+        web_logger.log(lvl_no, "%s", str(message or ""), extra=extra)
+        return {"success": True, "counts": get_ring_buffer().get_counts()}
+
+    def get_recent_logs(
+        self,
+        min_level: str = "DEBUG",
+        search: str = "",
+        limit: int = 400,
+    ) -> Dict[str, Any]:
+        """Возвращает последние записи из кольцевого буфера и статистику ошибок."""
+        ring = get_ring_buffer()
+        return {
+            "success": True,
+            "entries": ring.get_entries(min_level=min_level, search=search, limit=limit),
+            "counts": ring.get_counts(),
+            "log_file": get_log_file_path() or os.path.join(get_log_dir(), "export_studio.log"),
+            "log_dir": get_log_dir(),
+        }
+
+    def clear_log_buffer(self) -> Dict[str, Any]:
+        """Очищает только буфер отображения в памяти (файлы на диске не удаляются)."""
+        get_ring_buffer().clear()
+        return {"success": True, "counts": get_ring_buffer().get_counts()}
+
+    def get_diagnostics_info(self) -> Dict[str, Any]:
+        """Возвращает системную сводку и доступные каналы отправки отчёта."""
+        cfg = load_diagnostics_config()
+        return {
+            "success": True,
+            "system_info": collect_system_info(anonymize=True),
+            "counts": get_ring_buffer().get_counts(),
+            "log_dir": get_log_dir(),
+            "log_file": get_log_file_path() or os.path.join(get_log_dir(), "export_studio.log"),
+            "github_url": cfg["github_url"],
+            "report_endpoint_url": cfg["report_endpoint_url"],
+            "support_email": cfg["support_email"],
+        }
+
+    def export_logs(
+        self,
+        file_path: Optional[str] = None,
+        title: str = "",
+        description: str = "",
+        anonymize: bool = True,
+        include_logs: bool = True,
+        include_template: bool = False,
+    ) -> Dict[str, Any]:
+        """Экспортирует диагностический архив (.zip) или объединённый лог (.log/.txt)."""
+        if not file_path and self._webview_window:
+            import webview
+            res = self._webview_window.create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename=default_diagnostics_filename(".zip"),
+                file_types=(
+                    "Диагностический архив (*.zip)",
+                    "Файл журнала (*.log;*.txt)",
+                    "Все файлы (*.*)",
+                ),
+            )
+            if res:
+                file_path = res[0] if isinstance(res, (list, tuple)) else res
+
+        if not file_path:
+            return {"success": False, "canceled": True}
+
+        try:
+            tmpl_dict = self.template.to_dict() if (include_template and self.template is not None) else None
+            saved = export_diagnostics_bundle(
+                output_path=file_path,
+                anonymize=bool(anonymize),
+                include_logs=bool(include_logs),
+                include_template=bool(include_template),
+                template_dict=tmpl_dict,
+                title=title,
+                description=description,
+            )
+            return {"success": True, "path": saved}
+        except Exception as exc:
+            logger.exception("Ошибка экспорта логов: %s", file_path)
+            return {"success": False, "error": str(exc)}
+
+    def open_logs_folder(self) -> Dict[str, Any]:
+        """Открывает папку с файлами логов в системном проводнике."""
+        return open_logs_directory()
+
+    def build_bug_report(
+        self,
+        title: str = "",
+        description: str = "",
+        anonymize: bool = True,
+        include_logs: bool = True,
+    ) -> Dict[str, Any]:
+        """Формирует Markdown-отчёт об ошибке для копирования в буфер обмена."""
+        try:
+            md = build_markdown_report(
+                title=title,
+                description=description,
+                anonymize=bool(anonymize),
+                include_system_info=True,
+                include_logs=bool(include_logs),
+            )
+            return {"success": True, "report": md}
+        except Exception as exc:
+            logger.exception("Ошибка формирования Markdown-отчёта")
+            return {"success": False, "error": str(exc)}
+
+    def open_github_issue(
+        self,
+        title: str = "",
+        description: str = "",
+        anonymize: bool = True,
+        save_archive_first: bool = False,
+        include_template: bool = False,
+        include_logs: bool = True,
+    ) -> Dict[str, Any]:
+        """Открывает предзаполненную страницу создания GitHub Issue в браузере."""
+        archive_path = None
+        if save_archive_first:
+            try:
+                target = os.path.join(get_log_dir(), default_diagnostics_filename(".zip"))
+                tmpl_dict = self.template.to_dict() if (include_template and self.template is not None) else None
+                archive_path = export_diagnostics_bundle(
+                    output_path=target,
+                    anonymize=bool(anonymize),
+                    include_logs=bool(include_logs),
+                    include_template=bool(include_template),
+                    template_dict=tmpl_dict,
+                    title=title,
+                    description=description,
+                )
+            except Exception as exc:
+                logger.exception("Не удалось предварительно сохранить архив логов")
+                return {"success": False, "error": str(exc)}
+
+        res = open_github_issue_in_browser(
+            title=title,
+            description=description,
+            anonymize=bool(anonymize),
+            include_logs=bool(include_logs),
+        )
+        if archive_path:
+            res["archive_path"] = archive_path
+        return res
+
+    def send_bug_report(
+        self,
+        endpoint_url: Optional[str] = None,
+        title: str = "",
+        description: str = "",
+        anonymize: bool = True,
+        include_logs: bool = True,
+        include_template: bool = False,
+    ) -> Dict[str, Any]:
+        """Добровольно отправляет отчёт об ошибке на HTTP/HTTPS endpoint."""
+        cfg = load_diagnostics_config()
+        target_url = str(endpoint_url or cfg.get("report_endpoint_url") or "").strip()
+        if not target_url:
+            return {"success": False, "error": "Не указан URL сервера для отправки отчёта"}
+        tmpl_dict = self.template.to_dict() if (include_template and self.template is not None) else None
+        return send_report_to_endpoint(
+            endpoint_url=target_url,
+            title=title,
+            description=description,
+            anonymize=bool(anonymize),
+            include_logs=bool(include_logs),
+            include_template=bool(include_template),
+            template_dict=tmpl_dict,
+        )
 
 

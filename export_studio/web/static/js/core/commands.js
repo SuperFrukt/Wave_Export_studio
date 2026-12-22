@@ -464,6 +464,26 @@
         variant: 'teal',
         run: () => ES.exportFile?.('pdf'),
       },
+
+      // ── Диагностика и логи ──
+      {
+        id: 'help.logs',
+        icon: '📋',
+        label: 'Журнал и диагностика...',
+        title: 'Открыть журнал работы и экспорт логов',
+        group: 'help',
+        variant: 'icon',
+        run: () => ES.diagnosticsModal?.open?.('logs'),
+      },
+      {
+        id: 'help.report_bug',
+        icon: '🐛',
+        label: 'Сообщить об ошибке...',
+        title: 'Сформировать и отправить логи разработчику',
+        group: 'help',
+        variant: 'icon',
+        run: () => ES.diagnosticsModal?.open?.('report'),
+      },
     ]);
   }
 

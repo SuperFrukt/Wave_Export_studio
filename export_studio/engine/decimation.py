@@ -11,9 +11,12 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 _STATS_CACHE_MAX = 64
@@ -579,6 +582,12 @@ def decimate_trace_m4(
         if x_ok and y_ok:
             return DecimationResult(x=x, y=y, total_points=1, window_points=1, is_decimated=False, stats=stats)
         return DecimationResult(x=x[:0], y=y[:0], total_points=1, window_points=0, is_decimated=False, stats=stats)
+
+    if n >= 100_000 and logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "M4-децимация большого массива: n=%s, buckets=%s, xmin=%s, xmax=%s, log_x=%s, log_y=%s",
+            n, B, x_min, x_max, log_x, log_y,
+        )
 
     if not stats.is_monotonic_x:
         return _decimate_nonmonotonic(x, y, B, stats, log_x=log_x, log_y=log_y)

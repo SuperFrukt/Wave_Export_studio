@@ -27,6 +27,9 @@ from export_studio.template_schema import LayoutTemplate
 from export_studio.engine.renderer import StudioRenderer
 from export_studio.engine.presets import create_standard_scope_preset
 from export_studio.gui.bridge import StudioBridgeApi
+from export_studio.logging_setup import get_logger, setup_logging
+
+logger = get_logger("gui.editor_window")
 
 
 def create_demo_snapshot() -> ExportDataSnapshot:
@@ -179,10 +182,13 @@ class ExportStudioWindow:
     ):
         # Параметр parent сохранён для обратной совместимости внешних вызовов.
         self._parent = parent
+        if not logger.parent or not any(logger.parent.handlers for _ in (0,)):
+            setup_logging(install_excepthook=False)
         loaded_editor_state: Dict[str, Any] = {}
         loaded_bundle = None
         if project_path and os.path.exists(project_path):
             from export_studio.project import ProjectBundle
+            logger.info("Загрузка проекта при запуске: %s", project_path)
             loaded_bundle = ProjectBundle.load_from_file(project_path)
             self.snapshot = loaded_bundle.snapshot
             self.template = loaded_bundle.template
@@ -190,6 +196,7 @@ class ExportStudioWindow:
         else:
             self.snapshot = snapshot or create_demo_snapshot()
             self.template = copy.deepcopy(template or create_standard_scope_preset())
+            logger.info("Инициализация окна Export Studio (custom_snapshot=%s)", snapshot is not None)
 
         self.renderer = StudioRenderer()
         self.bridge_api = StudioBridgeApi(
@@ -215,15 +222,18 @@ class ExportStudioWindow:
         """
         Запускает нативное окно приложения через pywebview с интерфейсом Fabric.js + KaTeX.
         """
+        setup_logging(debug=debug, install_excepthook=True, console=debug)
         try:
             import webview
         except ImportError as exc:
+            logger.exception("Не найден пакет pywebview")
             raise RuntimeError(
                 "Для запуска графического интерфейса Export Studio требуется пакет pywebview (>=5.0.0)."
             ) from exc
 
         index_path = self.get_web_entry_path()
         if not os.path.exists(index_path):
+            logger.error("Не найден файл веб-интерфейса студии: %s", index_path)
             raise FileNotFoundError(f"Не найден файл веб-интерфейса студии: {index_path}")
 
         self.bridge_api.snapshot = self.snapshot
@@ -262,6 +272,7 @@ class ExportStudioWindow:
             create_kwargs["y"] = win_y
 
         window = webview.create_window(**create_kwargs)
+        logger.info("Открытие окна pywebview: %sx%s (debug=%s)", win_width, win_height, debug)
 
         def _on_closing() -> None:
             try:
@@ -278,8 +289,9 @@ class ExportStudioWindow:
                             "y": y,
                         }
                     })
+                logger.info("Закрытие окна Export Studio (%sx%s)", w, h)
             except Exception:
-                pass
+                logger.warning("Не удалось сохранить геометрию окна при закрытии", exc_info=True)
 
         if hasattr(window, "events") and hasattr(window.events, "closing"):
             window.events.closing += _on_closing

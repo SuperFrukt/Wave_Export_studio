@@ -8,6 +8,7 @@ WidgetRenderer.render(ctx, widget), что изолирует Matplotlib, Mathte
 from __future__ import annotations
 import base64
 import io
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ from export_studio.template_schema import (
     WidgetConfig,
     WidgetType,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _resolve_plot_cursor_items(cursors_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -502,6 +505,7 @@ class MathWidgetRenderer:
             paste_y = y + content_top + (avail_h - mh) // 2
             ctx.master_img.paste(math_img, (paste_x, paste_y), math_img)
         except Exception:
+            logger.warning("Ошибка рендеринга LaTeX-формулы '%s', использован текстовый fallback", spec.latex, exc_info=True)
             # Резервная текстовая отрисовка при синтаксической ошибке LaTeX
             font = ctx.get_font(min(font_size, 14), False)
             ctx.draw.text((x + 8, y + max(4, h // 2 - 8)), spec.latex, fill=color, font=font)

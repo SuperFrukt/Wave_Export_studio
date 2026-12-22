@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -23,6 +24,7 @@ from export_studio.template_schema import LayoutTemplate
 
 PROJECT_FORMAT_VERSION = "1.0"
 PROJECT_EXTENSION = ".esproj"
+logger = logging.getLogger(__name__)
 
 
 def _now_iso() -> str:
@@ -126,6 +128,13 @@ class ProjectBundle:
             if self.thumbnail_bytes:
                 zf.writestr("thumbnail.png", self.thumbnail_bytes)
 
+        logger.info(
+            "Проект сохранён: %s (снимков=%s, виджетов=%s, размер=%s байт)",
+            abs_path,
+            len(self.snapshots),
+            len(self.template.widgets),
+            os.path.getsize(abs_path) if os.path.exists(abs_path) else 0,
+        )
         return abs_path
 
     @classmethod
@@ -180,6 +189,12 @@ class ProjectBundle:
 
             thumbnail_bytes = zf.read("thumbnail.png") if "thumbnail.png" in names else None
 
+        logger.info(
+            "Проект загружен: %s (снимков=%s, виджетов=%s)",
+            abs_path,
+            len(snapshots),
+            len(template.widgets),
+        )
         return cls(
             snapshot=snapshots[active_id],
             template=template,

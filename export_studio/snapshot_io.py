@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,6 +26,7 @@ from export_studio.dto import (
 )
 
 DEFAULT_TRACE_COLORS = ["#FFD700", "#00E5FF", "#FF5252", "#69F0AE", "#C084FC", "#FB923C"]
+logger = logging.getLogger(__name__)
 
 
 def _parse_header_name_and_unit(raw_col: str, default_unit: str) -> Tuple[str, str]:
@@ -248,6 +250,7 @@ def load_snapshots_from_file(file_path: str) -> List[Tuple[str, ExportDataSnapsh
         for sid, snap in bundle.snapshots.items():
             sname = bundle.snapshot_names.get(sid) or snap.session.title or sid
             result.append((f"{base_name}: {sname}", snap))
+        logger.info("Импортированы снимки из проекта %s: %s шт.", abs_path, len(result))
         return result
 
     if ext == ".json":
@@ -257,12 +260,15 @@ def load_snapshots_from_file(file_path: str) -> List[Tuple[str, ExportDataSnapsh
             raise ValueError("JSON снимка должен быть объектом")
         snap = _load_simplified_json_snapshot(data, base_name)
         name = str(data.get("name") or snap.session.title or base_name)
+        logger.info("Импортирован JSON-снимок: %s (кривых=%s)", abs_path, len(snap.traces))
         return [(name, snap)]
 
     if ext in (".csv", ".tsv", ".txt"):
         name, snap = load_snapshot_from_csv(abs_path)
+        logger.info("Импортирован CSV-снимок: %s (кривых=%s)", abs_path, len(snap.traces))
         return [(name, snap)]
 
+    logger.warning("Попытка импорта неподдерживаемого формата снимка: %s", abs_path)
     raise ValueError(f"Неподдерживаемый формат файла снимка: {ext}")
 
 

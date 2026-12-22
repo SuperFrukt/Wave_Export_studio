@@ -62,6 +62,11 @@
    - Сохранить: `ProjectBundle(template=template, snapshots={"snap_1": snapshot}, active_snapshot_id="snap_1").save_to_file("report.esproj")`
    - Загрузить: `ProjectBundle.load_from_file("report.esproj")`
 
+8. **Логирование и диагностика** (`export_studio/logging_setup.py`, `export_studio/diagnostics.py`):
+   - `setup_logging(log_dir=None, debug=False, install_excepthook=False, console=False)` — ротация в `~/.export_studio/logs/export_studio.log` (переопределяется `EXPORT_STUDIO_LOG_DIR`) + кольцевой буфер в памяти; `shutdown_logging()` закрывает файловые хендлеры (важно в тестах на Windows).
+   - `export_diagnostics_bundle(output_path, anonymize=True, include_logs=True, include_template=False, ...)` — экспорт `.zip`/`.log` без измерительных массивов.
+   - Каналы добровольной отправки: `build_github_issue_url`, `open_github_issue_in_browser`, `build_mailto_url`, `send_report_to_endpoint` (настройка по умолчанию через `~/.export_studio/diagnostics_config.json` или `EXPORT_STUDIO_REPORT_URL`).
+
 ---
 
 ## 3. Важные ограничения при разработке

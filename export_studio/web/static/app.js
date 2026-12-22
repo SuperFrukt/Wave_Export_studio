@@ -95,6 +95,11 @@
   // ── ИНИЦИАЛИЗАЦИЯ И СВЯЗЬ С PYWEBVIEW ───────────────────────────────────────
   async function initApp() {
     state.palettes = DEFAULT_PALETTES;
+    ES.logger?.init?.();
+    document.getElementById('btnFooterLogs')?.addEventListener('click', () => {
+      const counts = ES.logger?.getCounts?.();
+      ES.diagnosticsModal?.open?.(counts?.errors > 0 ? 'report' : 'logs');
+    });
     initFabricCanvas();
     ES.commands?.registerDefaultCommands?.();
     ES.inspector?.register?.();
@@ -188,8 +193,10 @@
         fitCanvasToViewport();
       }
       showStatus('Готов к работе');
+      ES.logger?.info?.('app', `Данные загружены (снимков: ${Object.keys(state.snapshots || {}).length}, проект: ${state.currentProjectName})`);
     } catch (e) {
       console.error('Ошибка загрузки данных через мост:', e);
+      ES.logger?.error?.('bridge', `Ошибка загрузки данных через мост: ${e.message}`, e.stack);
       loadFallbackData();
     }
   }
@@ -470,13 +477,16 @@
       try {
         const res = await window.pywebview.api.export_file(fmt, state.template, null, dataUrl);
         if (res.success) {
+          ES.logger?.info?.('export', `Файл сохранён (${fmt}): ${res.path}`);
           showStatus(`Файл сохранен: ${res.path}`);
         } else if (res.canceled) {
           showStatus('Экспорт отменен');
         } else {
+          ES.logger?.error?.('export', `Ошибка экспорта (${fmt}): ${res.error}`);
           showStatus(`Ошибка: ${res.error}`);
         }
       } catch (e) {
+        ES.logger?.error?.('export', `Исключение при экспорте (${fmt}): ${e.message}`, e.stack);
         showStatus(`Ошибка экспорта: ${e.message}`);
       }
     } else if (dataUrl) {

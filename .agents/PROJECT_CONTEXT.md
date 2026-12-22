@@ -21,6 +21,8 @@ export_studio/
 ├── template_schema.py      # Слой 2: JSON-схема шаблонов компоновки
 ├── project.py              # Проекты .esproj (ZIP-контейнер) и история недавних проектов
 ├── snapshot_io.py          # Импорт/экспорт снимков (.esproj, .json, .csv/.tsv/.txt)
+├── logging_setup.py        # Единое логирование (ротация файлов, кольцевой буфер, санитизация)
+├── diagnostics.py          # Экспорт .zip/.log, системная сводка и Opt-In отправка отчётов
 ├── engine/                 # Слой 3: Headless-движок рендеринга и пресеты
 │   ├── decimation.py       # M4-децимация 10M+ точек, кэш статистик и O(log N) интерполяция
 │   ├── renderer.py         # StudioRenderer (Pillow + Matplotlib Agg + Mathtext + WYSIWYG-сохранение)
@@ -39,10 +41,10 @@ export_studio/
         ├── style.css       # Темы, док-панели, многорядный тулбар и стили
         ├── app.js          # Инициализация редактора, проекты, менеджер снимков, WYSIWYG-экспорт
         ├── js/             # Модульная логика (неймспейс window.ExportStudio)
-        │   ├── core/       # state.js, commands.js
+        │   ├── core/       # state.js, logger.js, commands.js
         │   ├── canvas/     # viewport.js, interactions.js
         │   ├── widgets/    # common.js, plot.js, cursors.js
-        │   ├── ui/         # menubar.js, toolbar.js, workbench.js, command-palette.js, group-selection.js, inspector.js, events.js, panels/
+        │   ├── ui/         # diagnostics-modal.js, menubar.js, toolbar.js, workbench.js, command-palette.js, group-selection.js, inspector.js, events.js, panels/
         │   └── utils/      # si-math.js, decimation.js
         ├── fabric.min.js   # Локальная векторная канвас-библиотека
         └── katex.min.js    # Мгновенный локальный рендеринг формул LaTeX
@@ -121,6 +123,7 @@ export_studio/
     * Менеджер снимков (`snapshot-panel.js`): добавление снимков из `.esproj`, `.json` (полный и упрощённый формат), `.csv`/`.tsv`/`.txt`, переименование, удаление, выбор источника данных у каждого виджета и наложение кривых из разных снимков на одном графике (через модальное окно с иерархией снимков).
     * Сохранение и открытие самодостаточных проектов `.esproj` (`Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`, подменю «Недавние проекты», индикатор `*`).
   * **Undo / Redo & Управление:** Стек истории изменений до 50 шагов (`Ctrl+Z`, `Ctrl+Y`), точное перемещение стрелками клавиатуры, удаление `Delete`, управление Z-порядком (на передний / задний план).
+  * **Логирование и диагностика (100% Opt-In):** единый журнал Python + Web UI (`logging_setup.py` + `core/logger.js` с перехватом `window.error` / `unhandledrejection` / `console.error`), ротация `~/.export_studio/logs/export_studio.log` (5 МБ × 5), кольцевой буфер в памяти и модальное окно `diagnostics-modal.js` (фильтрация, поиск, экспорт `.zip`/`.log` с анонимизацией путей, копирование Markdown-отчёта, создание GitHub Issue и опциональная отправка на HTTP/HTTPS endpoint). Измерительные массивы в отчёты не включаются.
 
 ---
 
