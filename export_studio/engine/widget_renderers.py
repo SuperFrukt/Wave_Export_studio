@@ -27,6 +27,11 @@ from export_studio.dto import (
     TraceData,
     TraceType,
 )
+from export_studio.engine.decimation import (
+    compute_trace_stats,
+    decimate_trace_m4,
+    interpolate_trace_y,
+)
 from export_studio.engine.formatters import format_freq_si, format_time_si, format_voltage_si
 from export_studio.engine.themes import ThemePalette, get_theme_palette
 from export_studio.template_schema import (
@@ -134,7 +139,8 @@ class PlotWidgetRenderer:
             fig.patch.set_alpha(0.0)
 
             ax = fig.add_subplot(111)
-            ax.set_facecolor(ctx.palette.plot_bg)
+            plot_bg = widget.style.get("plot_bg") or ctx.palette.plot_bg
+            ax.set_facecolor(plot_bg)
 
             for spine in ax.spines.values():
                 spine.set_color(ctx.palette.plot_spine)
@@ -160,23 +166,27 @@ class PlotWidgetRenderer:
 
             is_log_x = spec.log_x
             is_log_y = spec.log_y
+            x_min_req = spec.xmin if (not spec.auto_x and spec.xmin is not None) else None
+            x_max_req = spec.xmax if (not spec.auto_x and spec.xmax is not None) else None
+            target_buckets = max(1200, min(4000, int(round(plot_w * 1.5))))
             style_map = {"solid": "-", "dashed": "--", "dotted": ":", "dashdot": "-."}
             for tid_key, trace in zip(trace_keys, traces):
                 custom_st = trace_styles.get(tid_key) or {}
                 t_color = custom_st.get("color") or trace.color or ctx.palette.trace_colors.get(trace.trace_id, "#00E5FF")
                 raw_ls = custom_st.get("line_style") or trace.line_style or "-"
                 t_ls = style_map.get(raw_ls, raw_ls)
-                x_arr = np.array(trace.x_data)
-                y_arr = np.array(trace.y_data)
-                if is_log_x:
-                    mask = x_arr > 0
-                    x_arr, y_arr = x_arr[mask], y_arr[mask]
-                if is_log_y:
-                    mask = y_arr > 0
-                    x_arr, y_arr = x_arr[mask], y_arr[mask]
+                dec = decimate_trace_m4(
+                    trace.x_data,
+                    trace.y_data,
+                    target_buckets=target_buckets,
+                    x_min=x_min_req,
+                    x_max=x_max_req,
+                    log_x=is_log_x,
+                    log_y=is_log_y,
+                )
                 ax.plot(
-                    x_arr,
-                    y_arr,
+                    dec.x,
+                    dec.y,
                     color=t_color,
                     linewidth=trace.line_width,
                     linestyle=t_ls,
@@ -229,7 +239,7 @@ class PlotWidgetRenderer:
                         fontweight="bold",
                     )
 
-            self._draw_cursors(ax, spec, ctx.snapshot, px_to_pt, widget.binding.get("cursors"))
+            self._draw_cursors(ax, spec, ctx.snapshot, px_to_pt, widget.binding.get("cursors"), traces=traces)
 
             if spec.show_legend and traces:
                 leg_pt = max(6.0, min(14.0, axis_px) * px_to_pt)
@@ -276,9 +286,10 @@ class PlotWidgetRenderer:
         elif not spec.log_y and traces:
             y_extremes = []
             for trace in traces:
-                if len(trace.y_data) > 0:
-                    y_extremes.append(float(np.min(trace.y_data)))
-                    y_extremes.append(float(np.max(trace.y_data)))
+                stats = compute_trace_stats(trace.x_data, trace.y_data)
+                if stats.ymin is not None and stats.ymax is not None:
+                    y_extremes.append(stats.ymin)
+                    y_extremes.append(stats.ymax)
             if y_extremes:
                 try:
                     f_ymin, f_ymax, f_step = auto_y_limits_fn(min(y_extremes), max(y_extremes))
@@ -288,38 +299,82 @@ class PlotWidgetRenderer:
                     pass
 
     @staticmethod
+    def _short_cursor_label(raw_label: str) -> str:
+        """Извлекает короткую подпись до ':' или '('."""
+        text = str(raw_label or "").strip()
+        for sep in (":", "("):
+            if sep in text:
+                text = text.split(sep, 1)[0].strip()
+        return text
+
+    @staticmethod
     def _draw_cursors(
         ax,
         spec: PlotSpec,
         snapshot: ExportDataSnapshot,
         px_to_pt: float = 0.5,
         raw_cursors: Optional[Dict] = None,
+        traces: Optional[List[TraceData]] = None,
     ) -> None:
         c_spec = spec.cursors
-        badge_pt = max(6.0, 11.0 * px_to_pt)
+        default_badge_pt = max(6.0, 11.0 * px_to_pt)
         style_map = {"solid": "-", "dashed": "--", "dotted": ":", "dashdot": "-."}
         items = _resolve_plot_cursor_items(raw_cursors or {})
         visible_items = [it for it in items if it.get("visible", True)]
 
+        first_t = traces[0] if traces else None
+        is_freq_x = bool(first_t and (first_t.trace_type == TraceType.FREQUENCY_DOMAIN or first_t.x_unit in ("Гц", "Hz")))
+        y_unit = (first_t.y_unit if first_t and first_t.y_unit else "В")
+
         if visible_items:
-            y_limits = ax.get_ylim()
-            x_limits = ax.get_xlim()
+            x_idx = 0
             for it in visible_items:
                 axis = str(it.get("axis", "X")).upper()
                 val = float(it.get("value", 0.0))
                 col = it.get("color") or ("#00FFFF" if axis == "X" else "#FF00FF")
                 ls_raw = it.get("line_style", "dashed")
                 ls = style_map.get(ls_raw, ls_raw)
-                lbl = str(it.get("label") or it.get("id") or axis)
-                badge_style = dict(boxstyle="round,pad=0.22", facecolor=col, edgecolor="none")
+                raw_lbl = str(it.get("label") or it.get("id") or axis)
+                item_show = bool(it["show_label"]) if "show_label" in it else spec.show_cursor_labels
+                item_pt = float(it.get("font_size") or (spec.cursor_font_size if item_show else default_badge_pt))
+                short_lbl = PlotWidgetRenderer._short_cursor_label(raw_lbl) if item_show else raw_lbl
+
+                badge_style = dict(boxstyle="round,pad=0.22", facecolor=col, edgecolor="none", alpha=0.9)
                 if axis == "X":
                     ax.axvline(val, color=col, linestyle=ls, linewidth=c_spec.line_width, alpha=0.9)
-                    ax.text(val, y_limits[1], lbl, color="#000000", fontsize=badge_pt, fontweight="bold", va="top", ha="center", bbox=badge_style)
+                    if item_show:
+                        fmt_val = format_freq_si(val) if is_freq_x else format_time_si(val)
+                        lbl = short_lbl if (short_lbl and short_lbl[0].isdigit()) else f"{short_lbl}: {fmt_val}"
+                        default_y = max(0.05, spec.cursor_label_y - 0.14 * (x_idx % 2))
+                        y_rel = max(0.02, min(1.0, float(it.get("label_pos") or it.get("label_y") or default_y)))
+                    else:
+                        lbl = raw_lbl
+                        y_rel = 1.0
+                    ax.text(
+                        val, y_rel, lbl,
+                        transform=ax.get_xaxis_transform(),
+                        color="#000000", fontsize=item_pt, fontweight="bold",
+                        va="top", ha="center", bbox=badge_style,
+                    )
+                    x_idx += 1
                 else:
                     ax.axhline(val, color=col, linestyle=ls, linewidth=c_spec.line_width, alpha=0.9)
-                    ax.text(x_limits[0], val, lbl, color="#000000", fontsize=badge_pt, fontweight="bold", va="center", ha="left", bbox=badge_style)
+                    if item_show:
+                        fmt_val = format_voltage_si(val, y_unit)
+                        lbl = short_lbl if (short_lbl and short_lbl[0].isdigit()) else f"{short_lbl}: {fmt_val}"
+                        x_rel = max(0.02, min(1.0, float(it.get("label_pos") or 0.02)))
+                    else:
+                        lbl = raw_lbl
+                        x_rel = 0.0
+                    ax.text(
+                        x_rel, val, lbl,
+                        transform=ax.get_yaxis_transform(),
+                        color="#000000", fontsize=item_pt, fontweight="bold",
+                        va="center", ha="left", bbox=badge_style,
+                    )
 
         elif spec.show_cursors:
+            x_idx = 0
             for cursor in snapshot.cursors.values():
                 if not cursor.visible:
                     continue
@@ -331,6 +386,17 @@ class PlotWidgetRenderer:
                         linewidth=cursor.line_width,
                         alpha=0.9,
                     )
+                    if spec.show_cursor_labels and cursor.label:
+                        lbl = PlotWidgetRenderer._short_cursor_label(cursor.label)
+                        y_rel = max(0.05, spec.cursor_label_y - 0.14 * (x_idx % 2))
+                        badge_style = dict(boxstyle="round,pad=0.22", facecolor=cursor.color, edgecolor="none", alpha=0.9)
+                        ax.text(
+                            cursor.value, y_rel, lbl,
+                            transform=ax.get_xaxis_transform(),
+                            color="#000000", fontsize=float(spec.cursor_font_size), fontweight="bold",
+                            va="top", ha="center", bbox=badge_style,
+                        )
+                        x_idx += 1
                 elif cursor.cursor_type == CursorType.Y:
                     ax.axhline(
                         cursor.value,
@@ -339,6 +405,15 @@ class PlotWidgetRenderer:
                         linewidth=cursor.line_width,
                         alpha=0.9,
                     )
+                    if spec.show_cursor_labels and cursor.label:
+                        lbl = PlotWidgetRenderer._short_cursor_label(cursor.label)
+                        badge_style = dict(boxstyle="round,pad=0.22", facecolor=cursor.color, edgecolor="none", alpha=0.9)
+                        ax.text(
+                            0.02, cursor.value, lbl,
+                            transform=ax.get_yaxis_transform(),
+                            color="#000000", fontsize=float(spec.cursor_font_size), fontweight="bold",
+                            va="center", ha="left", bbox=badge_style,
+                        )
 
 
 class TextWidgetRenderer:
@@ -361,7 +436,8 @@ class TextWidgetRenderer:
         font_bold = (widget.style.get("font_weight") == "bold") or bool(widget.style.get("font_bold", False))
         font_color = widget.style.get("text_color") or widget.style.get("color", ctx.palette.text_primary)
         align = widget.style.get("alignment") or widget.style.get("align", "left")
-        pad = int(widget.style.get("pad", 0))
+        has_card = bool(widget.style.get("show_card", False)) or bool(widget.style.get("show_bg", False)) or bool(widget.style.get("show_border", False))
+        pad = int(widget.style.get("pad", 8 if has_card else 0))
 
         font = ctx.get_font(font_size, font_bold)
         line_height = int(font_size * 1.25)
@@ -564,6 +640,32 @@ class MetricsTableWidgetRenderer:
             curr_y += row_h
 
 
+def _ensure_readable_color(hex_color: str, is_light_bg: bool, fallback: str = "#0F172A") -> str:
+    """Затемняет слишком светлые цвета (желтый, циан и т.п.) на светлом фоне для читаемости."""
+    if not is_light_bg or not hex_color or not isinstance(hex_color, str):
+        return hex_color or fallback
+    s = hex_color.strip()
+    if not s.startswith("#"):
+        return hex_color
+    h = s[1:]
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6:
+        return hex_color
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except ValueError:
+        return hex_color
+    lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    if lum <= 0.36:
+        return hex_color
+    scale = 0.34 / lum
+    nr = max(0, min(255, round(r * scale)))
+    ng = max(0, min(255, round(g * scale)))
+    nb = max(0, min(255, round(b * scale)))
+    return f"#{nr:02X}{ng:02X}{nb:02X}"
+
+
 class CursorInfoWidgetRenderer:
     """Рендерер карточки курсорных измерений с привязкой к целевому графику."""
 
@@ -656,7 +758,7 @@ class CursorInfoWidgetRenderer:
                     if axis == "X":
                         fmt_x = format_freq_si(val) if it_freq else format_time_si(val)
                         y_at = (
-                            np.interp(val, it_trace.x_data, it_trace.y_data)
+                            interpolate_trace_y(it_trace.x_data, it_trace.y_data, val)
                             if it_trace and len(it_trace.x_data) > 0
                             else None
                         )
@@ -664,6 +766,10 @@ class CursorInfoWidgetRenderer:
                         lines_to_draw.append((f"{lbl}{src_tag}: {fmt_x}{y_str}", it.get("color") or "#00FFFF"))
                     else:
                         lines_to_draw.append((f"{lbl}{src_tag}: {format_voltage_si(val, it_y_unit)}", it.get("color") or "#FF00FF"))
+
+                is_light_theme = ctx.template.canvas.theme in (ThemeMode.LIGHT, ThemeMode.PRINT_BW)
+                dx_color = "#0369A1" if is_light_theme else "#38BDF8"
+                dy_color = "#BE123C" if is_light_theme else "#F43F5E"
 
                 for d in (raw_deltas or []):
                     ca = next((c for c in all_items if c.get("id") == d.get("cursor_a")), None)
@@ -682,21 +788,22 @@ class CursorInfoWidgetRenderer:
                         fmt_dx = format_freq_si(dx) if is_freq else format_time_si(dx)
                         inv_dx = (1.0 / dx) if dx > 1e-12 else 0.0
                         fmt_inv = format_time_si(inv_dx) if is_freq else format_freq_si(inv_dx)
-                        lines_to_draw.append((f"ΔX{pair_tag}: {fmt_dx}", "#38BDF8"))
+                        lines_to_draw.append((f"ΔX{pair_tag}: {fmt_dx}", dx_color))
                         if not is_freq:
-                            lines_to_draw.append((f"1/ΔX{pair_tag}: {fmt_inv}", "#38BDF8"))
+                            lines_to_draw.append((f"1/ΔX{pair_tag}: {fmt_inv}", dx_color))
                         if tr_a and tr_b and len(tr_a.x_data) > 0 and len(tr_b.x_data) > 0:
-                            ya = float(np.interp(va, tr_a.x_data, tr_a.y_data))
-                            yb = float(np.interp(vb, tr_b.x_data, tr_b.y_data))
-                            lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(abs(yb - ya), y_unit)}", "#F43F5E"))
+                            ya = interpolate_trace_y(tr_a.x_data, tr_a.y_data, va)
+                            yb = interpolate_trace_y(tr_b.x_data, tr_b.y_data, vb)
+                            if ya is not None and yb is not None:
+                                lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(abs(yb - ya), y_unit)}", dy_color))
                     elif ax_a == "Y" and ax_b == "Y":
                         dy = abs(vb - va)
-                        lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(dy, y_unit)}", "#F43F5E"))
+                        lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(dy, y_unit)}", dy_color))
                     else:
-                        ya = va if ax_a == "Y" else (float(np.interp(va, tr_a.x_data, tr_a.y_data)) if tr_a and len(tr_a.x_data) > 0 else None)
-                        yb = vb if ax_b == "Y" else (float(np.interp(vb, tr_b.x_data, tr_b.y_data)) if tr_b and len(tr_b.x_data) > 0 else None)
+                        ya = va if ax_a == "Y" else (interpolate_trace_y(tr_a.x_data, tr_a.y_data, va) if tr_a and len(tr_a.x_data) > 0 else None)
+                        yb = vb if ax_b == "Y" else (interpolate_trace_y(tr_b.x_data, tr_b.y_data, vb) if tr_b and len(tr_b.x_data) > 0 else None)
                         if ya is not None and yb is not None:
-                            lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(abs(yb - ya), y_unit)}", "#F43F5E"))
+                            lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(abs(yb - ya), y_unit)}", dy_color))
             elif ctx.snapshot.cursors:
                 for cursor in ctx.snapshot.cursors.values():
                     label = cursor.label or f"{cursor.cursor_id}:"
@@ -711,11 +818,13 @@ class CursorInfoWidgetRenderer:
         if not lines_to_draw:
             lines_to_draw.append(("Курсоры не активны", ctx.palette.text_secondary))
 
+        is_light_theme = ctx.template.canvas.theme in (ThemeMode.LIGHT, ThemeMode.PRINT_BW)
         line_spacing = max(18, round(info_sz * 1.5))
         for text_line, col in lines_to_draw:
             if curr_y + line_spacing > y + h - 8:
                 break
-            ctx.draw.text((x + pad, curr_y), text_line, fill=col, font=font_line)
+            safe_col = _ensure_readable_color(col, is_light_theme, ctx.palette.text_primary)
+            ctx.draw.text((x + pad, curr_y), text_line, fill=safe_col, font=font_line)
             curr_y += line_spacing
 
 

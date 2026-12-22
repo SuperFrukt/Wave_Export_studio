@@ -144,6 +144,106 @@ class TestStudioRenderer(unittest.TestCase):
         self.assertIsInstance(img, Image.Image)
         self.assertEqual(img.size, (1920, 1080))
 
+    def test_render_plot_custom_plot_bg(self):
+        """Проверка кастомного цвета фона области графика style['plot_bg']."""
+        preset = create_standard_scope_preset()
+        plot_w = next(w for w in preset.widgets if w.widget_type == WidgetType.PLOT)
+        plot_w.binding["trace_ids"] = []
+        plot_w.binding["show_grid"] = False
+        plot_w.binding["show_cursors"] = False
+        plot_w.style["plot_bg"] = "#1A2B3C"
+
+        img = self.renderer.render(self.snapshot, preset)
+        x, y, w, h = plot_w.rect
+        center_px = img.getpixel((x + w // 2, y + h // 2))
+        self.assertEqual(center_px[:3], (0x1A, 0x2B, 0x3C))
+
+    def test_render_widget_custom_border_and_bg_opacity(self):
+        """Проверка кастомного контура (цвет, толщина, стиль) и полупрозрачного фона на виджетах."""
+        preset = create_standard_scope_preset()
+        # Настраиваем текстовый виджет с полупрозрачным красным фоном и пунктирным синим контуром
+        text_w = next(w for w in preset.widgets if w.widget_type == WidgetType.TEXT)
+        text_w.style["show_bg"] = True
+        text_w.style["bg_color"] = "#FF0000"
+        text_w.style["bg_opacity"] = 0.5
+        text_w.style["show_border"] = True
+        text_w.style["border_color"] = "#00FF00"
+        text_w.style["border_width"] = 3
+        text_w.style["border_style"] = "dashed"
+        text_w.binding["template_string"] = ""
+
+        img = self.renderer.render(self.snapshot, preset)
+        x, y, w, h = text_w.rect
+        # Внутри виджета должен быть смешан красный фон (50% поверх #121214 -> R > 100)
+        inner_px = img.getpixel((x + w - 20, y + h // 2))
+        self.assertGreater(inner_px[0], 100)
+        self.assertLess(inner_px[1], 30)
+        # На верхней границе (первый штрих) должен быть зеленый контур
+        border_px = img.getpixel((x + 2, y + 1))
+        self.assertGreater(border_px[1], 200)
+
+    def test_render_plot_cursor_labels(self):
+        """Проверка PlotSpec и рендеринга подписей курсоров (show_cursor_labels, cursor_font_size, cursor_label_y)."""
+        from export_studio.template_schema import PlotSpec
+        from export_studio.dto import CursorItem, CursorType
+
+        spec = PlotSpec.from_binding({
+            "show_cursors": True,
+            "show_cursor_labels": True,
+            "cursor_font_size": 11,
+            "cursor_label_y": 0.75,
+        })
+        self.assertTrue(spec.show_cursor_labels)
+        self.assertEqual(spec.cursor_font_size, 11)
+        self.assertAlmostEqual(spec.cursor_label_y, 0.75)
+
+        preset = create_standard_scope_preset()
+        plot_w = next(w for w in preset.widgets if w.widget_type == WidgetType.PLOT)
+        plot_w.binding["cursors"] = {}
+        plot_w.binding["show_cursors"] = True
+        plot_w.binding["show_cursor_labels"] = True
+        plot_w.binding["cursor_font_size"] = 10
+        plot_w.binding["cursor_label_y"] = 0.76
+        self.snapshot.cursors["c1"] = CursorItem(
+            cursor_id="c1",
+            cursor_type=CursorType.X,
+            value=0.0005,
+            label="4,00 МГц: переходная точка",
+            color="#00FFFF",
+        )
+        self.snapshot.cursors["c2"] = CursorItem(
+            cursor_id="c2",
+            cursor_type=CursorType.X,
+            value=0.0015,
+            label="8,00 МГц (спад)",
+            color="#FF00FF",
+        )
+        img = self.renderer.render(self.snapshot, preset)
+        self.assertIsInstance(img, Image.Image)
+        self.assertEqual(img.size, (1920, 1080))
+
+    def test_render_widget_custom_border_and_bg_opacity(self):
+        """Проверка рендеринга контура (стиль/толщина/цвет) и прозрачности фона виджета."""
+        preset = create_standard_scope_preset()
+        text_w = next(w for w in preset.widgets if w.widget_type == WidgetType.TEXT)
+        text_w.style["show_bg"] = True
+        text_w.style["bg_color"] = "#FF0000"
+        text_w.style["bg_opacity"] = 0.5
+        text_w.style["show_border"] = True
+        text_w.style["border_color"] = "#00FF00"
+        text_w.style["border_width"] = 3
+        text_w.style["border_style"] = "dashed"
+
+        img = self.renderer.render(self.snapshot, preset)
+        x, y, w, h = text_w.rect
+        # Внутри виджета (правее текста) должен быть полупрозрачный красный поверх фона холста #121214
+        sample_px = img.getpixel((x + w - 20, y + h // 2))
+        self.assertGreater(sample_px[0], 100)
+        self.assertLess(sample_px[0], 200)
+        # На верхней границе должен встречаться зеленый контур (с учетом пунктира)
+        top_border_pixels = [img.getpixel((px, y))[:3] for px in range(x + 2, x + 40)]
+        self.assertTrue(any(g > 200 and r < 50 for r, g, _b in top_border_pixels))
+
     def test_export_to_bytes_and_file(self):
         """Проверка экспорта в байты PNG и сохранение во временный файл."""
         preset = create_standard_scope_preset()

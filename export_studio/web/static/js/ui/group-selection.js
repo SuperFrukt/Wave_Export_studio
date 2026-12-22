@@ -99,6 +99,7 @@
     }
     obj.widgetConfig.style.font_size = sz;
     if (obj.widgetType === 'text') {
+      if (obj.type === 'group') return 'rebuild';
       obj.set('fontSize', sz);
       return 'direct';
     }
@@ -144,6 +145,7 @@
     obj.widgetConfig.style = obj.widgetConfig.style || {};
     obj.widgetConfig.style.font_family = val;
     if (obj.widgetType === 'text') {
+      if (obj.type === 'group') return 'rebuild';
       obj.set('fontFamily', val);
       return 'direct';
     }
@@ -165,6 +167,7 @@
     obj.widgetConfig.style = obj.widgetConfig.style || {};
     if (obj.widgetType === 'text') {
       obj.widgetConfig.style.text_color = val;
+      if (obj.type === 'group') return 'rebuild';
       obj.set('fill', val);
       return 'direct';
     }
@@ -300,7 +303,7 @@
     const res = mutatorFn(active);
     ES.widgets?.syncObjectToTemplate?.(active);
     if (opts.rebuild || res === 'rebuild') {
-      ES.inspector?.refreshWidget?.(active.widgetId, !opts.skipInspector);
+      ES.inspector?.refreshWidget?.(active.widgetId, true, { skipInspector: Boolean(opts.skipInspector) });
     } else {
       canvas.requestRenderAll();
       if (opts.updateInspector && !opts.skipInspector) {

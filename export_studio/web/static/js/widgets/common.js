@@ -21,6 +21,90 @@
     'date': 'Дата',
   };
 
+  function hexToRgba(hexColor, alpha) {
+    const a = Math.max(0, Math.min(1, Number(alpha)));
+    if (!hexColor || typeof hexColor !== 'string') return `rgba(26, 26, 30, ${a})`;
+    let hex = hexColor.trim();
+    if (!hex.startsWith('#')) return hexColor;
+    hex = hex.slice(1);
+    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+    if (hex.length !== 6) return hexColor;
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    if ([r, g, b].some(Number.isNaN)) return hexColor;
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+
+  function borderStyleToDashArray(borderStyle) {
+    switch (borderStyle) {
+      case 'dashed':
+      case '--':
+        return [8, 5];
+      case 'dotted':
+      case ':':
+        return [2, 4];
+      case 'dashdot':
+      case '-.':
+        return [10, 4, 2, 4];
+      case 'solid':
+      case '-':
+      default:
+        return null;
+    }
+  }
+
+  function resolveCardStyle(cfg, pal) {
+    const style = cfg?.style || {};
+    const defaultCard = cfg?.widget_type !== 'text';
+    const showCard = style.show_card !== undefined ? Boolean(style.show_card) : defaultCard;
+    const bgEnabled = style.show_bg !== undefined ? Boolean(style.show_bg) : showCard;
+    const borderEnabled = style.show_border !== undefined
+      ? Boolean(style.show_border)
+      : (showCard && (style.border_width === undefined || Number(style.border_width) > 0));
+    const bgOpacity = style.bg_opacity !== undefined
+      ? Math.max(0, Math.min(1, Number(style.bg_opacity)))
+      : (bgEnabled ? 1.0 : 0.0);
+    const bgColor = style.bg_color || pal?.bg_card || '#1A1A1E';
+    const borderColor = style.border_color || pal?.border_card || '#2E2E36';
+    const borderWidth = borderEnabled ? Math.max(0, Number(style.border_width ?? 1)) : 0;
+    const borderStyle = style.border_style || 'solid';
+    const cornerRadius = style.corner_radius !== undefined ? Number(style.corner_radius) : 6;
+    return {
+      bgEnabled,
+      borderEnabled,
+      bgOpacity,
+      bgColor,
+      borderColor,
+      borderWidth,
+      borderStyle,
+      cornerRadius,
+    };
+  }
+
+  function createCardRect(cfg, pal, overrideH) {
+    const [, , w, h] = cfg.rect;
+    const cs = resolveCardStyle(cfg, pal);
+    const fill = (cs.bgEnabled && cs.bgOpacity > 0)
+      ? (cs.bgOpacity < 1 ? hexToRgba(cs.bgColor, cs.bgOpacity) : cs.bgColor)
+      : 'transparent';
+    const stroke = (cs.borderEnabled && cs.borderWidth > 0) ? cs.borderColor : null;
+    const strokeWidth = (cs.borderEnabled && cs.borderWidth > 0) ? cs.borderWidth : 0;
+    return new fabric.Rect({
+      left: 0,
+      top: 0,
+      width: w,
+      height: overrideH !== undefined ? overrideH : h,
+      fill,
+      stroke,
+      strokeWidth,
+      strokeDashArray: stroke ? borderStyleToDashArray(cs.borderStyle) : null,
+      rx: cs.cornerRadius,
+      ry: cs.cornerRadius,
+      selectable: false,
+    });
+  }
+
   function applyTemplateToCanvas(template) {
     state.template = template;
     const canvasCfg = template.canvas || { width: 1920, height: 1080, theme: 'dark' };
@@ -69,10 +153,8 @@
         fabricObj = ES.cursors.createCursorInfoWidget(widgetConfig, pal);
         break;
       default:
-        fabricObj = new fabric.Rect({
-          left: x, top: y, width: w, height: h,
-          fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
-        });
+        fabricObj = createCardRect(widgetConfig, pal);
+        fabricObj.set({ left: x, top: y });
         break;
     }
 
@@ -104,11 +186,33 @@
   }
 
   function createTextWidget(cfg, pal) {
-    const [x, y, w] = cfg.rect;
+    const [x, y, w, h] = cfg.rect;
     const style = cfg.style || {};
     const rawText = cfg.binding?.template_string ?? style.text ?? 'Новый текст';
     const snap = ES.getWidgetSnapshot ? ES.getWidgetSnapshot(cfg) : state.snapshot;
     const displayText = replacePlaceholders(rawText, snap);
+    const cs = resolveCardStyle(cfg, pal);
+    const hasCard = (cs.bgEnabled && cs.bgOpacity > 0) || (cs.borderEnabled && cs.borderWidth > 0);
+
+    if (hasCard) {
+      const pad = Number(style.pad ?? 8);
+      const textbox = new fabric.Textbox(displayText, {
+        left: pad,
+        top: pad,
+        width: Math.max(20, w - 2 * pad),
+        fontSize: style.font_size || 18,
+        fill: style.text_color || pal.text_primary,
+        fontFamily: style.font_family || 'Segoe UI',
+        fontWeight: style.font_weight || 'normal',
+        fontStyle: style.font_style || 'normal',
+        textAlign: style.alignment || style.align || 'left',
+        splitByGrapheme: false,
+        selectable: false,
+      });
+      const boxH = Math.max(h || 40, Math.ceil((textbox.height || 24) + 2 * pad));
+      const bg = createCardRect(cfg, pal, boxH);
+      return new fabric.Group([bg, textbox], { left: x, top: y, width: w, height: boxH });
+    }
 
     const textbox = new fabric.Textbox(displayText, {
       left: x, top: y, width: w,
@@ -116,7 +220,8 @@
       fill: style.text_color || pal.text_primary,
       fontFamily: style.font_family || 'Segoe UI',
       fontWeight: style.font_weight || 'normal',
-      textAlign: style.alignment || 'left',
+      fontStyle: style.font_style || 'normal',
+      textAlign: style.alignment || style.align || 'left',
       splitByGrapheme: false,
       editable: true,
     });
@@ -167,10 +272,7 @@
     const titleFontSize = style.title_font_size || 15;
     const fontFamily = style.font_family || 'Segoe UI';
 
-    const bg = new fabric.Rect({
-      left: 0, top: 0, width: w, height: h,
-      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
-    });
+    const bg = createCardRect(cfg, pal);
     const elements = [bg];
 
     let currY = pad;
@@ -203,12 +305,12 @@
     elements.push(new fabric.Text('Параметр', {
       left: pad + 8, top: currY + Math.round((headerH - fontSize) / 2),
       fontSize, fontFamily, fontWeight: 'bold',
-      fill: pal.text_secondary, selectable: false,
+      fill: pal.text_primary, selectable: false,
     }));
     elements.push(new fabric.Text('Значение', {
       left: pad + innerW - 8, top: currY + Math.round((headerH - fontSize) / 2),
       originX: 'right', fontSize, fontFamily, fontWeight: 'bold',
-      fill: pal.text_secondary, selectable: false,
+      fill: pal.text_primary, selectable: false,
     }));
     currY += headerH + 2;
 
@@ -245,11 +347,7 @@
     const color = style.color || pal.trace_colors[1] || '#00E5FF';
     const fontSize = style.font_size || 22;
 
-    const bg = new fabric.Rect({
-      left: 0, top: 0, width: w, height: h,
-      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
-      selectable: false,
-    });
+    const bg = createCardRect(cfg, pal);
     const elements = [bg];
 
     let contentTop = 8;
@@ -343,6 +441,8 @@
 
   ES.widgets = {
     VARIABLE_LABELS_RU,
+    resolveCardStyle,
+    createCardRect,
     applyTemplateToCanvas,
     createFabricWidget,
     createTextWidget,

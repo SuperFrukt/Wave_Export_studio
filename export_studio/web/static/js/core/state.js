@@ -15,9 +15,9 @@
       trace_colors: ['#FFD700', '#00E5FF', '#FF5252', '#69F0AE'],
     },
     light: {
-      bg_canvas: '#F8F9FA', bg_card: '#FFFFFF', border_card: '#D0D5DD',
-      text_primary: '#0F172A', text_secondary: '#64748B',
-      grid_major: '#CBD5E1', grid_minor: '#E2E8F0', axis_line: '#94A3B8',
+      bg_canvas: '#F8F9FA', bg_card: '#FFFFFF', border_card: '#CBD5E1',
+      text_primary: '#0F172A', text_secondary: '#334155',
+      grid_major: '#CBD5E1', grid_minor: '#E2E8F0', axis_line: '#64748B',
       plot_bg: '#FFFFFF',
       trace_colors: ['#D97706', '#0284C7', '#DC2626', '#059669'],
     },
@@ -53,6 +53,12 @@
     guides: { x: null, y: null },
     zoomLevel: 1.0,
     plotCursors: {}, // plotId -> { x1, x2, y1, y2 }
+    traceLodCache: {}, // Кэш динамических M4-срезов (LOD) для больших кривых
+    traceLodInFlight: {}, // Текущие асинхронные запросы LOD к Python-мосту
+    cursorExactYCache: {}, // Кэш точных значений Y(X) от Python-моста
+    cursorExactYInFlight: {}, // Текущие запросы точного Y(X)
+    _cursorExactTimers: {}, // Таймеры дебаунса при перетаскивании курсоров
+    _isDraggingPlotCursor: false,
     clipboard: null, // Буфер обмена виджетов
     _pasteCount: 0,
     showGrid: true, // Отображение сетки

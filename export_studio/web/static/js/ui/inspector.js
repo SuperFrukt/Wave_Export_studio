@@ -14,6 +14,7 @@
   const commonArrayMembership = (items, arrayGetter, key) => GS().commonArrayMembership(items, arrayGetter, key);
 
   function onObjectSelected(e) {
+    if (state._suppressInspectorUpdate) return;
     if (e.target) {
       e.target._prevLeft = e.target.left;
       e.target._prevTop = e.target.top;
@@ -41,6 +42,7 @@
   }
 
   function onSelectionCleared() {
+    if (state._suppressInspectorUpdate) return;
     if (state.canvas?.getActiveObject?.()) return;
     state.selectedObject = null;
     const lockBtn = document.getElementById('btnLockWidget');
@@ -90,6 +92,62 @@
 
     const commonSid = commonValue(members, (m) => m.widgetConfig?.binding?.snapshot_id || '');
     GS().setSelectValueWithMixed(sel, commonSid);
+  }
+
+  function updateWidgetBorderBgPropsUI(members) {
+    const gs = GS();
+    const pal = ES.getPalette ? ES.getPalette(state.currentTheme) : {};
+    const resolveCS = (m) => (
+      ES.widgets?.resolveCardStyle
+        ? ES.widgets.resolveCardStyle(m.widgetConfig, pal)
+        : {
+            bgEnabled: m.widgetType !== 'text',
+            borderEnabled: m.widgetType !== 'text',
+            bgOpacity: m.widgetType !== 'text' ? 1 : 0,
+            bgColor: pal.bg_card || '#1A1A1E',
+            borderColor: pal.border_card || '#2E2E36',
+            borderWidth: m.widgetType !== 'text' ? 1 : 0,
+            borderStyle: 'solid',
+          }
+    );
+
+    const bgChk = document.getElementById('propWidgetBgEnabled');
+    if (bgChk) {
+      gs.setCheckboxWithMixed(bgChk, commonBool(members, (m) => resolveCS(m).bgEnabled));
+    }
+    const bgColorEl = document.getElementById('propWidgetBgColor');
+    if (bgColorEl) {
+      gs.setColorInputWithMixed(bgColorEl, commonValue(members, (m) => resolveCS(m).bgColor));
+    }
+    const bgOpacityEl = document.getElementById('propWidgetBgOpacity');
+    const bgOpacityValEl = document.getElementById('propWidgetBgOpacityVal');
+    if (bgOpacityEl) {
+      const commonOp = commonValue(members, (m) => Math.round(resolveCS(m).bgOpacity * 100));
+      if (commonOp === gs.MIXED_VALUE) {
+        bgOpacityEl.value = 100;
+        if (bgOpacityValEl) bgOpacityValEl.textContent = '*';
+      } else {
+        bgOpacityEl.value = commonOp;
+        if (bgOpacityValEl) bgOpacityValEl.textContent = `${commonOp}%`;
+      }
+    }
+
+    const borderChk = document.getElementById('propWidgetBorderEnabled');
+    if (borderChk) {
+      gs.setCheckboxWithMixed(borderChk, commonBool(members, (m) => resolveCS(m).borderEnabled));
+    }
+    const borderColorEl = document.getElementById('propWidgetBorderColor');
+    if (borderColorEl) {
+      gs.setColorInputWithMixed(borderColorEl, commonValue(members, (m) => resolveCS(m).borderColor));
+    }
+    const borderWidthEl = document.getElementById('propWidgetBorderWidth');
+    if (borderWidthEl) {
+      borderWidthEl.value = commonValue(members, (m) => resolveCS(m).borderWidth);
+    }
+    const borderStyleEl = document.getElementById('propWidgetBorderStyle');
+    if (borderStyleEl) {
+      gs.setSelectValueWithMixed(borderStyleEl, commonValue(members, (m) => resolveCS(m).borderStyle));
+    }
   }
 
   function updateInspectorFromSelectedObject(obj) {
@@ -149,6 +207,7 @@
         }
 
           document.querySelectorAll('.widget-subprops').forEach((p) => { p.style.display = 'none'; });
+          updateWidgetBorderBgPropsUI(members);
 
           if (summary.isSingleType) {
             populateTypeSpecificInspector(summary.commonType, members);
@@ -195,6 +254,7 @@
         }
 
         document.querySelectorAll('.widget-subprops').forEach(p => { p.style.display = 'none'; });
+        updateWidgetBorderBgPropsUI([obj]);
         populateTypeSpecificInspector(obj.widgetType, [obj]);
 
           state.isUpdatingUI = false;
@@ -295,6 +355,12 @@
             updateMathPreview(formula);
           } else if (widgetType === 'plot') {
             document.getElementById('plotSpecificProps').style.display = 'block';
+            const pal = ES.getPalette ? ES.getPalette(state.currentTheme) : {};
+            const defaultPlotBg = pal.plot_bg || '#0A0A0C';
+            gs.setColorInputWithMixed(
+              document.getElementById('propPlotBgColor'),
+              commonValue(members, (m) => m.widgetConfig?.style?.plot_bg || defaultPlotBg)
+            );
             document.getElementById('propPlotAxisFontSize').value = commonValue(
               members,
               (m) => m.widgetConfig?.style?.axis_font_size || 14
@@ -315,6 +381,18 @@
             document.querySelectorAll('#plotTitleAlignGroup .btn-seg').forEach(btn => {
               btn.classList.toggle('active', titleAlign !== gs.MIXED_VALUE && btn.getAttribute('data-align') === titleAlign);
             });
+            gs.setCheckboxWithMixed(
+              document.getElementById('propPlotShowCursorLabels'),
+              commonBool(members, (m) => Boolean(m.widgetConfig?.binding?.show_cursor_labels))
+            );
+            document.getElementById('propPlotCursorFontSize').value = commonValue(
+              members,
+              (m) => m.widgetConfig?.binding?.cursor_font_size ?? 9
+            );
+            document.getElementById('propPlotCursorLabelY').value = commonValue(
+              members,
+              (m) => m.widgetConfig?.binding?.cursor_label_y ?? 0.96
+            );
             updatePlotTracesUI(members);
             updatePlotCursorsUI(members);
             updatePlotLimitsUI(members);
@@ -708,7 +786,7 @@
                       item.innerHTML = `
                         <span class="color-dot" style="background:${tr.color || '#00E5FF'};flex-shrink:0;"></span>
                         <span>${tr.name || tid}</span>
-                        <span class="tp-trace-meta">${(tr.x_data || []).length} pts · ${tr.y_unit || 'В'}</span>
+                        <span class="tp-trace-meta">${Number(tr.points_count ?? (tr.x_data || []).length).toLocaleString('ru-RU')} pts · ${tr.y_unit || 'В'}</span>
                       `;
                       item.addEventListener('click', () => {
                         treeEl.querySelectorAll('.tp-trace-item.selected').forEach((el) => el.classList.remove('selected'));
@@ -965,8 +1043,97 @@
                       bottomRow.appendChild(srcLbl);
                       bottomRow.appendChild(srcSel);
 
+                      const labelRow = document.createElement('div');
+                      labelRow.className = 'cursor-item-bottom';
+                      labelRow.style.marginTop = '4px';
+                      labelRow.style.gap = '6px';
+
+                      const showLblChk = document.createElement('input');
+                      showLblChk.type = 'checkbox';
+                      showLblChk.checked = item.show_label !== undefined
+                        ? Boolean(item.show_label)
+                        : Boolean(primaryCfg.binding?.show_cursor_labels);
+                      showLblChk.title = 'Показывать подпись со значением на графике';
+                      showLblChk.addEventListener('change', (e) => {
+                        const checked = e.target.checked;
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.show_label = checked;
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true });
+                      });
+
+                      const showLblSpan = document.createElement('label');
+                      showLblSpan.style.display = 'inline-flex';
+                      showLblSpan.style.alignItems = 'center';
+                      showLblSpan.style.gap = '3px';
+                      showLblSpan.style.fontSize = '11px';
+                      showLblSpan.style.cursor = 'pointer';
+                      showLblSpan.appendChild(showLblChk);
+                      showLblSpan.appendChild(document.createTextNode('Подпись'));
+
+                      const fontLbl = document.createElement('span');
+                      fontLbl.textContent = 'Шрифт:';
+                      fontLbl.style.fontSize = '11px';
+                      const fontIn = document.createElement('input');
+                      fontIn.type = 'number';
+                      fontIn.min = '6';
+                      fontIn.max = '36';
+                      fontIn.step = '1';
+                      fontIn.style.width = '46px';
+                      fontIn.value = item.font_size ?? primaryCfg.binding?.cursor_font_size ?? 9;
+                      fontIn.title = 'Размер шрифта подписи (pt)';
+                      fontIn.addEventListener('change', (e) => {
+                        const sz = parseInt(e.target.value, 10);
+                        if (isNaN(sz) || sz < 6 || sz > 36) return;
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.font_size = sz;
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true });
+                      });
+
+                      const posLbl = document.createElement('span');
+                      posLbl.textContent = axis === 'X' ? 'Поз. Y:' : 'Поз. X:';
+                      posLbl.style.fontSize = '11px';
+                      const posIn = document.createElement('input');
+                      posIn.type = 'number';
+                      posIn.min = '0.02';
+                      posIn.max = '1.0';
+                      posIn.step = '0.02';
+                      posIn.style.width = '54px';
+                      const defaultPos = axis === 'X'
+                        ? (primaryCfg.binding?.cursor_label_y ?? 0.96)
+                        : 0.02;
+                      posIn.value = item.label_pos ?? item.label_y ?? defaultPos;
+                      posIn.title = axis === 'X' ? 'Позиция подписи по оси Y (0.02..1.0)' : 'Позиция подписи по оси X (0.02..1.0)';
+                      posIn.addEventListener('change', (e) => {
+                        const raw = parseFloat(String(e.target.value).replace(',', '.'));
+                        if (isNaN(raw)) return;
+                        const clamped = Math.max(0.02, Math.min(1.0, raw));
+                        posIn.value = clamped;
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) {
+                            target.label_pos = clamped;
+                            if (axis === 'X') target.label_y = clamped;
+                          }
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true });
+                      });
+
+                      labelRow.appendChild(showLblSpan);
+                      labelRow.appendChild(fontLbl);
+                      labelRow.appendChild(fontIn);
+                      labelRow.appendChild(posLbl);
+                      labelRow.appendChild(posIn);
+
                       card.appendChild(row);
                       card.appendChild(bottomRow);
+                      card.appendChild(labelRow);
                       listEl.appendChild(card);
                     });
                   }
@@ -1241,22 +1408,34 @@
                         }
                       }
 
-                      function refreshWidget(widgetId, keepSelection = true) {
+                      function refreshWidget(widgetId, keepSelection = true, options = {}) {
+                        const skipInspector = Boolean(options?.skipInspector);
                         const existing = state.canvas.getObjects().find(o => o.widgetId === widgetId);
-                        if (existing) {
-                          state.canvas.remove(existing);
+                        const prevSuppress = state._suppressInspectorUpdate;
+                        if (keepSelection && skipInspector) {
+                          state._suppressInspectorUpdate = true;
                         }
-                        const cfg = state.template.widgets.find(w => w.widget_id === widgetId);
-                        if (cfg) {
-                          ES.widgets.createFabricWidget(cfg);
-                          if (keepSelection) {
-                            const newObj = state.canvas.getObjects().find(o => o.widgetId === widgetId);
-                            if (newObj) {
-                              state.canvas.setActiveObject(newObj);
-                              updateInspectorFromSelectedObject(newObj);
-                            }
+                        try {
+                          if (existing) {
+                            state.canvas.remove(existing);
                           }
-                          state.canvas.requestRenderAll();
+                          const cfg = state.template.widgets.find(w => w.widget_id === widgetId);
+                          if (cfg) {
+                            ES.widgets.createFabricWidget(cfg);
+                            if (keepSelection) {
+                              const newObj = state.canvas.getObjects().find(o => o.widgetId === widgetId);
+                              if (newObj) {
+                                state.canvas.setActiveObject(newObj);
+                                state.selectedObject = newObj;
+                                if (!skipInspector) {
+                                  updateInspectorFromSelectedObject(newObj);
+                                }
+                              }
+                            }
+                            state.canvas.requestRenderAll();
+                          }
+                        } finally {
+                          state._suppressInspectorUpdate = prevSuppress;
                         }
                       }
 

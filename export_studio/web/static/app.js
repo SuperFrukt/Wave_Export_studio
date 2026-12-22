@@ -129,27 +129,33 @@
       showStatus('Синхронизация с Python...');
       const bridge = window.pywebview.api;
       
-      const [snap, tmpl, pals, projInfo, recentRes, snapsState] = await Promise.all([
-        bridge.get_snapshot_data(),
+      const [snapsState, tmpl, pals, projInfo, recentRes] = await Promise.all([
+        bridge.get_snapshots_state?.().catch(() => null),
         bridge.get_template(),
         bridge.get_theme_palettes().catch(() => null),
         bridge.get_project_info?.().catch(() => null),
         bridge.get_recent_projects?.().catch(() => null),
-        bridge.get_snapshots_state?.().catch(() => null),
       ]);
 
-      state.snapshot = snap;
+      state.traceLodCache = {};
+      state.traceLodInFlight = {};
+      state.cursorExactYCache = {};
+      state.cursorExactYInFlight = {};
       if (snapsState?.snapshots) {
         applySnapshotsState(snapsState);
-      } else if (snap) {
-        state.activeSnapshotId = 'snap_1';
-        state.snapshots = {
-          snap_1: {
-            snapshot_id: 'snap_1',
-            name: snap.session?.title || 'Основной снимок',
-            data: snap,
-          },
-        };
+      } else {
+        const snap = await bridge.get_snapshot_data();
+        state.snapshot = snap;
+        if (snap) {
+          state.activeSnapshotId = 'snap_1';
+          state.snapshots = {
+            snap_1: {
+              snapshot_id: 'snap_1',
+              name: snap.session?.title || 'Основной снимок',
+              data: snap,
+            },
+          };
+        }
       }
       state.template = tmpl;
       if (pals && Object.keys(pals).length > 0) {
@@ -305,20 +311,26 @@
   function addWidget(type) {
     if (!state.template) return;
     const wId = `${type}_${Date.now().toString(36)}`;
+    const pal = getPalette(state.currentTheme);
+    const isLightTheme = state.currentTheme === 'light' || state.currentTheme === 'print_bw';
     let newWidget = null;
 
     if (type === 'text') {
       newWidget = {
         widget_id: wId, widget_type: 'text',
         rect: [100, 100, 400, 40], z_order: state.template.widgets.length + 1,
-        style: { text: 'Новая текстовая надпись', font_size: 18, text_color: '#F8FAFC' }
+        style: { text: 'Новая текстовая надпись', font_size: 18, text_color: pal.text_primary || '#F8FAFC' }
       };
     } else if (type === 'math') {
       newWidget = {
         widget_id: wId, widget_type: 'math',
         title: 'ФОРМУЛА',
         rect: [120, 120, 360, 120], z_order: state.template.widgets.length + 1,
-        style: { formula: '\\Delta U = U_{\\max} - U_{\\min}', font_size: 22, color: '#00E5FF' }
+        style: {
+          formula: '\\Delta U = U_{\\max} - U_{\\min}',
+          font_size: 22,
+          color: isLightTheme ? (pal.text_primary || '#0F172A') : (pal.trace_colors?.[1] || '#00E5FF'),
+        }
       };
     } else if (type === 'plot') {
       const allTraces = state.snapshot?.traces ? Object.keys(state.snapshot.traces) : [];
@@ -557,6 +569,10 @@
       if (res.success && res.template) {
         state.currentProjectPath = null;
         state.currentProjectName = res.name || 'Без имени';
+        state.traceLodCache = {};
+        state.traceLodInFlight = {};
+        state.cursorExactYCache = {};
+        state.cursorExactYInFlight = {};
         if (res.snapshots_state) applySnapshotsState(res.snapshots_state);
         else if (res.snapshot) state.snapshot = res.snapshot;
         state.template = res.template;
@@ -633,6 +649,10 @@
     if (res.success) {
       state.currentProjectPath = res.path || null;
       state.currentProjectName = res.name || 'Без имени';
+      state.traceLodCache = {};
+      state.traceLodInFlight = {};
+      state.cursorExactYCache = {};
+      state.cursorExactYInFlight = {};
       if (res.recent) state.recentProjects = res.recent;
       if (res.snapshots_state) applySnapshotsState(res.snapshots_state);
       else if (res.snapshot) state.snapshot = res.snapshot;
@@ -759,6 +779,10 @@
     if (!window.pywebview?.api?.delete_snapshot) return;
     const res = await window.pywebview.api.delete_snapshot(snapshotId);
     if (res.success && res.snapshots_state) {
+      state.traceLodCache = {};
+      state.traceLodInFlight = {};
+      state.cursorExactYCache = {};
+      state.cursorExactYInFlight = {};
       applySnapshotsState(res.snapshots_state);
       // Очищаем ссылки на удалённый снимок в виджетах
       if (state.template?.widgets) {

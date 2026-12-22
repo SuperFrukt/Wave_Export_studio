@@ -632,6 +632,10 @@
     state.canvas.requestRenderAll();
 
     if (!e.target || e.target.isPlotCursor) {
+      if (e.target?.isPlotCursor && e.target.targetPlotId) {
+        state._isDraggingPlotCursor = false;
+        ES.cursors?.updateAllCursorInfoWidgets?.(e.target.targetPlotId);
+      }
       ES.saveUndoState();
       return;
     }

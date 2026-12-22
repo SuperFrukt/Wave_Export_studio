@@ -274,6 +274,216 @@ assert.equal(textMock.fontSize, 20);
         res = subprocess.run([node_bin, "-e", js_test], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"JS unit-тест group-selection.js упал:\n{res.stderr}")
 
+    def test_decimation_utils_with_node(self):
+        """Unit-тесты для static/js/utils/decimation.js на 300k точках, лог-шкалах, NaN и XY."""
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js не установлен в системе")
+
+        dec_path = os.path.join(self.static_dir, "js", "utils", "decimation.js").replace("\\", "/")
+        js_test = f"""
+const assert = require('node:assert/strict');
+const dec = require({dec_path!r});
+
+// 1. 300 000 точек без RangeError (spread stack overflow) и с сохранением всех пиков/провалов
+const N = 300000;
+const x = new Float64Array(N);
+const y = new Float32Array(N);
+for (let i = 0; i < N; i++) {{
+  x[i] = i / (N - 1);
+  y[i] = Math.sin(2 * Math.PI * 30 * x[i]);
+}}
+y[77777] = 25.0;
+y[188888] = -22.5;
+y[250000] = 18.0;
+y[250001] = -17.0;
+
+const bounds = dec.computeTraceBounds({{ x_data: x, y_data: y }});
+assert.equal(bounds.points_count, N);
+assert.equal(bounds.xmin, 0);
+assert.equal(bounds.xmax, 1);
+assert.ok(Math.abs(bounds.ymax - 25.0) < 1e-4);
+assert.ok(Math.abs(bounds.ymin + 22.5) < 1e-4);
+assert.equal(bounds.is_monotonic_x, true);
+
+const m4 = dec.decimateM4(x, y, {{ targetBuckets: 1000 }});
+assert.equal(m4.isDecimated, true);
+assert.ok(m4.x.length <= 1000 * 4 + 8);
+assert.ok(m4.y.includes(25.0));
+assert.ok(m4.y.includes(-22.5));
+assert.ok(m4.y.includes(18.0));
+assert.ok(m4.y.includes(-17.0));
+
+// 2. Узкое окно масштабирования возвращает полное разрешение без потерь
+const peakX = x[77777];
+const zoom = dec.decimateM4(x, y, {{ targetBuckets: 1000, xmin: peakX - 0.001, xmax: peakX + 0.001 }});
+assert.equal(zoom.isDecimated, false);
+assert.ok(zoom.y.includes(25.0));
+
+// 3. LogX + LogY отсекает неположительные значения и сохраняет пик
+const lx = new Array(20000);
+const ly = new Array(20000);
+for (let i = 0; i < 20000; i++) {{
+  lx[i] = i - 10;
+  ly[i] = 1.0;
+}}
+lx[500] = 490;
+ly[500] = 42.0;
+ly[1000] = -3.0;
+const logRes = dec.decimateM4(lx, ly, {{ targetBuckets: 500, logX: true, logY: true }});
+assert.equal(logRes.isDecimated, true);
+assert.ok(logRes.y.includes(42.0));
+assert.ok(logRes.y.includes(null));
+
+// 4. NaN/null-разрыв в одном бакете с пиком не скрывает пик
+const nx = new Array(10000);
+const ny = new Array(10000);
+for (let i = 0; i < 10000; i++) {{
+  nx[i] = i;
+  ny[i] = 0;
+}}
+ny[5002] = 31.0;
+ny[5003] = null;
+ny[5004] = -29.0;
+const nanRes = dec.decimateM4(nx, ny, {{ targetBuckets: 200 }});
+assert.ok(nanRes.y.includes(31.0));
+assert.ok(nanRes.y.includes(-29.0));
+assert.ok(nanRes.y.includes(null));
+
+// 5. Немонотонный X (XY / Лиссажу) сохраняет экстремумы по X и Y
+const M = 20000;
+const xxy = new Array(M);
+const yxy = new Array(M);
+for (let i = 0; i < M; i++) {{
+  const t = (i / M) * 10 * Math.PI;
+  xxy[i] = Math.sin(3 * t);
+  yxy[i] = Math.sin(4 * t);
+}}
+xxy[1234] = 9.5;
+yxy[5678] = -8.5;
+const xyRes = dec.decimateM4(xxy, yxy, {{ targetBuckets: 300 }});
+assert.equal(xyRes.isDecimated, true);
+assert.ok(xyRes.x.includes(9.5));
+assert.ok(xyRes.y.includes(-8.5));
+"""
+        res = subprocess.run([node_bin, "-e", js_test], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"JS unit-тест decimation.js упал:\n{res.stderr}")
+
+    def test_cursor_exact_y_and_lod_cache_with_node(self):
+        """Unit-тесты чтения LOD-среза и асинхронного уточнения Y(X) в plot.js + cursors.js."""
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js не установлен в системе")
+
+        si_math_path = os.path.join(self.static_dir, "js", "utils", "si-math.js").replace("\\", "/")
+        dec_path = os.path.join(self.static_dir, "js", "utils", "decimation.js").replace("\\", "/")
+        plot_path = os.path.join(self.static_dir, "js", "widgets", "plot.js").replace("\\", "/")
+        cursors_path = os.path.join(self.static_dir, "js", "widgets", "cursors.js").replace("\\", "/")
+
+        js_test = f"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+
+// Лёгкий стаб браузерного окружения для загрузки IIFE-модулей ExportStudio
+globalThis.window = globalThis;
+globalThis.document = {{ querySelector: () => null }};
+const apiCalls = [];
+let refreshCalls = 0;
+globalThis.fabric = {{}};
+globalThis.ExportStudio = {{
+  state: {{
+    snapshot: {{
+      traces: {{
+        ch1: {{
+          trace_id: 'ch1',
+          name: 'CH1',
+          x_data: [0, 1, 2],
+          y_data: [0, 0, 0],
+          points_count: 100000,
+          is_decimated: true,
+          stats: {{ points_count: 100000, xmin: 0, xmax: 2, ymin: -1, ymax: 25, is_monotonic_x: true, is_descending_x: false, has_nonfinite: false }},
+        }},
+      }},
+    }},
+    snapshots: {{}},
+    activeSnapshotId: 'snap_1',
+    plotCursors: {{}},
+    traceLodCache: {{}},
+    traceLodInFlight: {{}},
+    cursorExactYCache: {{}},
+    cursorExactYInFlight: {{}},
+    _cursorExactTimers: {{}},
+    _isDraggingPlotCursor: false,
+    template: {{ widgets: [] }},
+    canvas: {{ getObjects: () => [] }},
+  }},
+  utils: {{}},
+  resolveTraceRef(ref) {{
+    return {{ snapshotId: 'snap_1', traceId: ref, trace: globalThis.ExportStudio.state.snapshot.traces[ref] || null }};
+  }},
+  refreshWidget() {{
+    refreshCalls += 1;
+  }},
+}};
+globalThis.window.pywebview = {{
+  api: {{
+    get_trace_y_at_x(snapId, traceId, xVal) {{
+      apiCalls.push({{ snapId, traceId, xVal }});
+      return Promise.resolve({{ success: true, y: 12.34 }});
+    }},
+  }},
+}};
+
+require({si_math_path!r});
+require({dec_path!r});
+eval(fs.readFileSync({plot_path!r}, 'utf8'));
+eval(fs.readFileSync({cursors_path!r}, 'utf8'));
+
+const ES = globalThis.ExportStudio;
+const plotCfg = {{
+  widget_id: 'main_plot',
+  widget_type: 'plot',
+  rect: [0, 0, 900, 500],
+  style: {{ axis_font_size: 14 }},
+  binding: {{ trace_ids: ['ch1'], auto_x: false, xmin: 0.4, xmax: 0.6 }},
+}};
+const plotObj = {{
+  _currentLimits: {{ xmin: 0.4, xmax: 0.6, isLogX: false, isLogY: false, plotW: 800 }},
+}};
+
+// 1. Без LOD-кэша: возвращает обзорное значение (0) и асинхронно уточняет Y(X) через мост
+const r1 = ES.cursors.resolveEffectiveCursorTrace('ch1', plotCfg, plotObj);
+const yApprox = ES.cursors.evaluateCursorYAtX(r1, 0.5, 'main_plot', false);
+assert.equal(yApprox, 0);
+assert.equal(apiCalls.length, 1);
+
+// 2. После разрешения промиса кэш обновлён и повторный вызов даёт точное значение 12.34 без нового IPC
+setTimeout(() => {{
+  const yExact = ES.cursors.evaluateCursorYAtX(r1, 0.5, 'main_plot', false);
+  assert.equal(yExact, 12.34);
+  assert.equal(apiCalls.length, 1);
+  assert.ok(refreshCalls >= 0);
+
+  // 3. При наличии точного зум-среза (is_decimated: false) в traceLodCache — берёт пик из LOD без IPC
+  const lodKey = ES.plot.buildLodCacheKey('snap_1', 'ch1', plotCfg.binding, plotObj._currentLimits, 800);
+  ES.state.traceLodCache[lodKey] = {{
+    x_data: [0.4, 0.5, 0.6],
+    y_data: [0, 25.0, 0],
+    is_decimated: false,
+  }};
+  const cachedTrace = ES.plot.getCachedTraceForPlot('ch1', plotCfg, plotObj);
+  assert.equal(cachedTrace.is_decimated, false);
+  assert.equal(cachedTrace.y_data[1], 25.0);
+
+  const r2 = ES.cursors.resolveEffectiveCursorTrace('ch1', plotCfg, plotObj);
+  const yFromLod = ES.cursors.evaluateCursorYAtX(r2, 0.55, 'main_plot', false);
+  assert.ok(Math.abs(yFromLod - 12.5) < 1e-9);
+  assert.equal(apiCalls.length, 1); // IPC не вызывался, т.к. LOD уже имеет полное разрешение
+}}, 0);
+"""
+        res = subprocess.run([node_bin, "-e", js_test], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"JS unit-тест курсоров/LOD упал:\n{res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

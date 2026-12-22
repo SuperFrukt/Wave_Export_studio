@@ -22,6 +22,7 @@ export_studio/
 ├── project.py              # Проекты .esproj (ZIP-контейнер) и история недавних проектов
 ├── snapshot_io.py          # Импорт/экспорт снимков (.esproj, .json, .csv/.tsv/.txt)
 ├── engine/                 # Слой 3: Headless-движок рендеринга и пресеты
+│   ├── decimation.py       # M4-децимация 10M+ точек, кэш статистик и O(log N) интерполяция
 │   ├── renderer.py         # StudioRenderer (Pillow + Matplotlib Agg + Mathtext + WYSIWYG-сохранение)
 │   ├── widget_renderers.py # Модульные рендереры виджетов (мульти-снимки, наложение, курсоры)
 │   ├── themes.py           # Цветовые палитры (Dark, Light, Print B&W, Blueprint)
@@ -42,7 +43,7 @@ export_studio/
         │   ├── canvas/     # viewport.js, interactions.js
         │   ├── widgets/    # common.js, plot.js, cursors.js
         │   ├── ui/         # menubar.js, toolbar.js, workbench.js, command-palette.js, group-selection.js, inspector.js, events.js, panels/
-        │   └── utils/      # si-math.js
+        │   └── utils/      # si-math.js, decimation.js
         ├── fabric.min.js   # Локальная векторная канвас-библиотека
         └── katex.min.js    # Мгновенный локальный рендеринг формул LaTeX
 ```
@@ -79,7 +80,7 @@ export_studio/
 ## 5. Движок рендеринга: `export_studio/engine/renderer.py`
 * `StudioRenderer`:
   * Полностью **headless** — не требует запущенного GUI (может работать в фоновых скриптах, микросервисах, CI/CD).
-  * Для графиков использует `matplotlib.use("Agg")` и встраивает полученные растры в мастер-холст `PIL.Image` (RGBA).
+  * Для графиков использует `matplotlib.use("Agg")`, пик-сохраняющую **M4-децимацию** (`engine/decimation.py`) для массивов 10M+ точек с `O(log N)` срезкой видимого окна и кэшированием статистик, а для `CURSOR_INFO` — быструю `interpolate_trace_y()`, встраивая полученные растры в мастер-холст `PIL.Image` (RGBA).
   * Формулы LaTeX рендерятся через встроенный парсер Mathtext в Matplotlib.
   * Текст и карточки виджетов рисуются через `ImageDraw` с поддержкой скруглений углов (`rounded_rectangle`).
   * Метод `copy_to_clipboard()`: Записывает изображение в формате DIB (Device Independent Bitmap) напрямую в буфер обмена Windows через Win32 API (`win32clipboard`/`ctypes`), что гарантирует моментальную вставку (Ctrl+V) в Telegram, Word, Outlook, Paint.
@@ -92,9 +93,11 @@ export_studio/
 
 * **Архитектурный двусторонний мост (`export_studio/gui/bridge.py`):**
   * `StudioBridgeApi` связывает Python и клиентский JavaScript без необходимости локального HTTP-сервера.
-  * Передает снимки `ExportDataSnapshot` и JSON-шаблоны `LayoutTemplate`.
+  * Передает снимки `ExportDataSnapshot` и JSON-шаблоны `LayoutTemplate`. Для кривых > 8 000 точек отправляет компактный строгий JSON M4-обзор (≤ 8 000 точек, `points_count`, `stats`, без `NaN`/`Inf`) и предоставляет динамический LOD-API (`get_trace_lod`, `get_trace_y_at_x`) для подгрузки исходной детализации при приближении (`Xmin..Xmax`) и точного расчёта курсоров.
   * Делегирует экспорт файлов (`PNG`, `JPEG`, `PDF`) и моментальное копирование в буфер обмена Windows `StudioRenderer`.
 * **Векторный интерактивный холст (`export_studio/web/static/app.js` на Fabric.js):**
+  * **Большие объёмы данных (10M+ точек):** безопасный расчёт пределов без spread-операторов (`utils/decimation.js`), M4-децимация с сохранением пиков/провалов/разрывов `null`, передача массива команд в `fabric.Path`, динамическая асинхронная догрузка LOD (`state.traceLodCache`) при сужении `Xmin..Xmax` и расширении графика без загрязнения Undo-стека.
+  * **Интерактивные измерительные курсоры:** точный расчёт `Y(X)` и дельт в `CURSOR_INFO` по кэшированному зум-срезу `traceLodCache` (без лишних IPC-запросов на полном разрешении) с асинхронным уточнением через `get_trace_y_at_x()` (кэш `cursorExactYCache`, дебаунс 80 мс при перетаскивании) на децимированных видах.
   * **Трансформация виджетов:** 8-точечные манипуляторы масштабирования и маркер свободного вращения из коробки.
   * **Smart Alignment Guides:** Примагничивание и визуальные направляющие линии при перетаскивании виджетов относительно центра холста и краев других объектов.
   * **Интерактивные измерительные курсоры:** 

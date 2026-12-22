@@ -227,6 +227,58 @@
               </div>
             </div>
 
+            <!-- Фон и контур (для каждого виджета) -->
+            <div id="widgetBorderBgProps" class="panel-section">
+              <h4>Фон и контур</h4>
+              <div class="form-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="propWidgetBgEnabled" checked>
+                  Включить фон виджета
+                </label>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Цвет фона:</label>
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    <input type="color" id="propWidgetBgColor" value="#1A1A1E" style="flex:1;">
+                    <button type="button" id="btnResetWidgetBg" class="btn btn-xs" title="Сбросить цвет фона к теме">↺</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label>Непрозрачность (<span id="propWidgetBgOpacityVal">100%</span>):</label>
+                  <input type="range" id="propWidgetBgOpacity" min="0" max="100" step="5" value="100">
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="propWidgetBorderEnabled" checked>
+                  Включить контур (рамку)
+                </label>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Цвет контура:</label>
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    <input type="color" id="propWidgetBorderColor" value="#2E2E36" style="flex:1;">
+                    <button type="button" id="btnResetWidgetBorder" class="btn btn-xs" title="Сбросить цвет контура к теме">↺</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label>Толщина (px):</label>
+                  <input type="text" inputmode="numeric" id="propWidgetBorderWidth" value="1">
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Стиль контура:</label>
+                <select id="propWidgetBorderStyle" class="app-select">
+                  <option value="solid">Сплошная (───)</option>
+                  <option value="dashed">Штриховая (- - -)</option>
+                  <option value="dotted">Пунктирная (· · ·)</option>
+                  <option value="dashdot">Штрихпунктир (- · -)</option>
+                </select>
+              </div>
+            </div>
+
             <!-- Общие пересекающиеся параметры (для разнотипных виджетов в группе) -->
             <div id="groupSharedStyleProps" class="panel-section widget-subprops">
               <h4>Общие параметры оформления</h4>
@@ -350,6 +402,13 @@
               </div>
 
               <h4>Шрифты и оформление текста</h4>
+              <div class="form-row">
+                <label>Фон области графика:</label>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input type="color" id="propPlotBgColor" value="#0A0A0C" style="flex:1;">
+                  <button type="button" id="btnResetPlotBg" class="btn btn-xs" title="Сбросить к цвету темы">↺</button>
+                </div>
+              </div>
               <div class="form-grid-2">
                 <div class="form-row">
                   <label>Шрифт делений (px):</label>
@@ -401,6 +460,22 @@
                   </div>
                 </div>
                 <div id="plotCursorsList" class="checkbox-list"></div>
+              </div>
+              <div class="form-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="propPlotShowCursorLabels">
+                  Подписи курсоров на графике
+                </label>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Шрифт подписей (pt):</label>
+                  <input type="number" id="propPlotCursorFontSize" min="6" max="36" step="1" value="9">
+                </div>
+                <div class="form-row">
+                  <label>Позиция Y подписей:</label>
+                  <input type="number" id="propPlotCursorLabelY" min="0.05" max="1.0" step="0.02" value="0.96">
+                </div>
               </div>
 
               <h4>Тип шкалы осей</h4>
@@ -570,6 +645,7 @@
   <script src="static/js/core/state.js?v=3"></script>
   <script src="static/js/core/commands.js?v=3"></script>
   <script src="static/js/utils/si-math.js?v=3"></script>
+  <script src="static/js/utils/decimation.js?v=1"></script>
   <script src="static/js/canvas/viewport.js?v=3"></script>
   <script src="static/js/canvas/interactions.js?v=3"></script>
   <script src="static/js/widgets/common.js?v=3"></script>

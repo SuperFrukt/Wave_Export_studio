@@ -74,6 +74,12 @@ class TestExportStudioBridge(unittest.TestCase):
         self.assertIn("print_bw", palettes)
         self.assertIn("blueprint", palettes)
         self.assertIn("bg_canvas", palettes["dark"])
+        for theme_name in ("dark", "light", "print_bw", "blueprint"):
+            self.assertIn("plot_bg", palettes[theme_name])
+            self.assertTrue(palettes[theme_name]["plot_bg"].startswith("#"))
+        self.assertEqual(palettes["light"]["plot_bg"], "#FFFFFF")
+        self.assertEqual(palettes["light"]["text_primary"], "#0F172A")
+        self.assertEqual(palettes["light"]["text_secondary"], "#334155")
 
     def test_save_and_load_template_file(self):
         """Проверка сохранения и загрузки файла шаблона JSON."""

@@ -24,9 +24,108 @@
     }
   }
 
+  const MAX_LOD_CACHE_ENTRIES = 64;
+
+  function buildLodCacheKey(snapshotId, traceId, binding, lim, plotW) {
+    const widthBucket = Math.max(400, Math.ceil((plotW || 800) / 200) * 200);
+    const rangeKey = binding?.auto_x !== false ? 'auto' : `${lim.xmin}:${lim.xmax}`;
+    return `${snapshotId || ''}|${traceId}|${rangeKey}|${widthBucket}|${lim.isLogX ? 1 : 0}|${lim.isLogY ? 1 : 0}`;
+  }
+
+  function setLodCacheEntry(key, value) {
+    if (!state.traceLodCache) state.traceLodCache = {};
+    if (!(key in state.traceLodCache)) {
+      const keys = Object.keys(state.traceLodCache);
+      if (keys.length >= MAX_LOD_CACHE_ENTRIES) {
+        delete state.traceLodCache[keys[0]];
+      }
+    }
+    state.traceLodCache[key] = value;
+  }
+
+  function needsServerLod(trace, binding, lim, plotW) {
+    if (!trace || !trace.is_decimated || !window.pywebview?.api?.get_trace_lod) return false;
+    if (lim.isLogX || lim.isLogY) return true;
+    if ((plotW || 0) * 1.5 > 2200) return true;
+    if (binding?.auto_x === false) {
+      const bounds = ES.decimation?.computeTraceBounds?.(trace);
+      if (bounds && bounds.xmin !== null && bounds.xmax !== null) {
+        const fullSpan = bounds.xmax - bounds.xmin;
+        const visSpan = lim.xmax - lim.xmin;
+        if (fullSpan > 0 && (visSpan < fullSpan * 0.99 || lim.xmin > bounds.xmin || lim.xmax < bounds.xmax)) {
+          return true;
+        }
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function requestPlotLodIfNeeded(cfg, traceIds, lim, plotW) {
+    if (!cfg || !window.pywebview?.api?.get_trace_lod) return;
+    const binding = cfg.binding || {};
+    const snapId = binding.snapshot_id;
+    const hiddenSet = new Set(binding.hidden_trace_ids || []);
+    const widthBucket = Math.max(400, Math.ceil((plotW || 800) / 200) * 200);
+    if (!state.traceLodCache) state.traceLodCache = {};
+    if (!state.traceLodInFlight) state.traceLodInFlight = {};
+
+    for (const tid of traceIds) {
+      if (hiddenSet.has(tid)) continue;
+      const resolved = ES.resolveTraceRef
+        ? ES.resolveTraceRef(tid, snapId)
+        : { snapshotId: state.activeSnapshotId, traceId: tid, trace: state.snapshot?.traces?.[tid] };
+      const trace = resolved?.trace;
+      if (!needsServerLod(trace, binding, lim, plotW)) continue;
+
+      const key = buildLodCacheKey(resolved.snapshotId, resolved.traceId || tid, binding, lim, plotW);
+      if (state.traceLodCache[key] || state.traceLodInFlight[key]) continue;
+
+      state.traceLodInFlight[key] = true;
+      const reqXmin = binding.auto_x === false ? lim.xmin : null;
+      const reqXmax = binding.auto_x === false ? lim.xmax : null;
+
+      window.pywebview.api.get_trace_lod(
+        resolved.snapshotId || null,
+        resolved.traceId || tid,
+        reqXmin,
+        reqXmax,
+        widthBucket,
+        Boolean(lim.isLogX),
+        Boolean(lim.isLogY)
+      ).then((res) => {
+        delete state.traceLodInFlight[key];
+        if (res && res.success && Array.isArray(res.x_data) && Array.isArray(res.y_data)) {
+          setLodCacheEntry(key, {
+            x_data: res.x_data,
+            y_data: res.y_data,
+            is_decimated: Boolean(res.is_decimated),
+            window_points_count: res.window_points_count,
+            rendered_points_count: res.rendered_points_count,
+          });
+          const active = state.canvas?.getActiveObject?.();
+          const isSelected = Boolean(active && active.widgetId === cfg.widget_id);
+          if (state.template?.widgets?.some((w) => w.widget_id === cfg.widget_id)) {
+            ES.inspector?.refreshWidget?.(cfg.widget_id, isSelected, { skipInspector: true });
+            ES.cursors?.updateAllCursorInfoWidgets?.(cfg.widget_id);
+          }
+        }
+      }).catch(() => {
+        delete state.traceLodInFlight[key];
+      });
+    }
+  }
+
   function computePlotLimits(binding, traceIds) {
-    const allX = [];
-    const allY = [];
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let posMinX = Infinity;
+    let posMaxX = -Infinity;
+    let posMinY = Infinity;
+    let posMaxY = -Infinity;
     let firstTrace = null;
     const snapId = binding?.snapshot_id;
     const hiddenSet = new Set(binding?.hidden_trace_ids || []);
@@ -35,31 +134,39 @@
       if (hiddenSet.has(tid)) continue;
       const resolved = ES.resolveTraceRef ? ES.resolveTraceRef(tid, snapId) : { trace: state.snapshot?.traces?.[tid] };
       const tr = resolved?.trace;
-      if (tr && tr.x_data && tr.x_data.length > 0) {
-        if (!firstTrace) firstTrace = tr;
-        allX.push(...tr.x_data);
-        allY.push(...tr.y_data);
-      }
+      if (!tr || !tr.x_data || (tr.points_count ?? tr.x_data.length) === 0) continue;
+      if (!firstTrace) firstTrace = tr;
+
+      const b = ES.decimation?.computeTraceBounds
+        ? ES.decimation.computeTraceBounds(tr)
+        : null;
+      if (!b) continue;
+
+      if (b.xmin !== null && b.xmin < minX) minX = b.xmin;
+      if (b.xmax !== null && b.xmax > maxX) maxX = b.xmax;
+      if (b.ymin !== null && b.ymin < minY) minY = b.ymin;
+      if (b.ymax !== null && b.ymax > maxY) maxY = b.ymax;
+      if (b.pos_xmin !== null && b.pos_xmin < posMinX) posMinX = b.pos_xmin;
+      if (b.pos_xmax !== null && b.pos_xmax > posMaxX) posMaxX = b.pos_xmax;
+      if (b.pos_ymin !== null && b.pos_ymin < posMinY) posMinY = b.pos_ymin;
+      if (b.pos_ymax !== null && b.pos_ymax > posMaxY) posMaxY = b.pos_ymax;
     }
 
     const isLogX = !!binding.log_x;
     const isLogY = !!binding.log_y;
 
-    const positiveX = allX.filter(v => v > 0);
-    const positiveY = allY.filter(v => v > 0);
-
     const dataXmin = isLogX
-      ? (positiveX.length > 0 ? Math.min(...positiveX) : 1e-3)
-      : (allX.length > 0 ? Math.min(...allX) : 0);
+      ? (posMinX !== Infinity ? posMinX : 1e-3)
+      : (minX !== Infinity ? minX : 0);
     const dataXmax = isLogX
-      ? (positiveX.length > 0 ? Math.max(...positiveX) : 1.0)
-      : (allX.length > 0 ? Math.max(...allX) : 0.003);
+      ? (posMaxX !== -Infinity ? posMaxX : 1.0)
+      : (maxX !== -Infinity ? maxX : 0.003);
     const dataYmin = isLogY
-      ? (positiveY.length > 0 ? Math.min(...positiveY) : 1e-3)
-      : (allY.length > 0 ? Math.min(...allY) : -2.5);
+      ? (posMinY !== Infinity ? posMinY : 1e-3)
+      : (minY !== Infinity ? minY : -2.5);
     const dataYmax = isLogY
-      ? (positiveY.length > 0 ? Math.max(...positiveY) : 1.0)
-      : (allY.length > 0 ? Math.max(...allY) : 2.5);
+      ? (posMaxY !== -Infinity ? posMaxY : 1.0)
+      : (maxY !== -Infinity ? maxY : 2.5);
 
     const autoX = binding.auto_x !== false;
     const autoY = binding.auto_y !== false;
@@ -245,6 +352,36 @@
     }
   }
 
+  function clipSegment(x0, y0, x1, y1, xmin, ymin, xmax, ymax) {
+    let t0 = 0;
+    let t1 = 1;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const p = [-dx, dx, -dy, dy];
+    const q = [x0 - xmin, xmax - x0, y0 - ymin, ymax - y0];
+
+    for (let i = 0; i < 4; i++) {
+      if (p[i] === 0) {
+        if (q[i] < 0) return null;
+      } else {
+        const t = q[i] / p[i];
+        if (p[i] < 0) {
+          if (t > t1) return null;
+          if (t > t0) t0 = t;
+        } else {
+          if (t < t0) return null;
+          if (t < t1) t1 = t;
+        }
+      }
+    }
+    return [
+      x0 + t0 * dx,
+      y0 + t0 * dy,
+      x0 + t1 * dx,
+      y0 + t1 * dy,
+    ];
+  }
+
   function drawPlotTracesAndLegend(elements, traceIds, lim, geom, pal, fontCfg, binding) {
     const { padLeft, padTop, plotW, plotH } = geom;
     const { axisFontSize, fontFamily } = fontCfg;
@@ -273,16 +410,57 @@
         : baseName;
       legendItems.push({ name: legendName, color: tColor, dash: tDash });
 
-      const pts = [];
-      const xArr = trace.x_data;
-      const yArr = trace.y_data;
-      const step = Math.max(1, Math.floor(xArr.length / 500));
+      const lodKey = buildLodCacheKey(resolved.snapshotId, resolved.traceId || tid, binding, lim, plotW);
+      const lodEntry = needsServerLod(trace, binding, lim, plotW) ? state.traceLodCache?.[lodKey] : null;
+      const rawX = lodEntry ? lodEntry.x_data : trace.x_data;
+      const rawY = lodEntry ? lodEntry.y_data : trace.y_data;
 
-      for (let i = 0; i < xArr.length; i += step) {
+      const targetBuckets = Math.max(600, Math.min(4000, Math.ceil(plotW * 1.5)));
+      const dec = ES.decimation?.decimateM4
+        ? ES.decimation.decimateM4(rawX, rawY, {
+            targetBuckets,
+            xmin: lim.xmin,
+            xmax: lim.xmax,
+            logX: lim.isLogX,
+            logY: lim.isLogY,
+          })
+        : { x: rawX, y: rawY };
+
+      const pathCmds = [];
+      const xArr = dec.x;
+      const yArr = dec.y;
+      const clipXMin = padLeft;
+      const clipXMax = padLeft + plotW;
+      const clipYMin = padTop;
+      const clipYMax = padTop + plotH;
+
+      let prevPx = null;
+      let prevPy = null;
+      let lastEndX = null;
+      let lastEndY = null;
+
+      for (let i = 0; i < xArr.length; i++) {
         const curX = xArr[i];
         const curY = yArr[i];
-        if (lim.isLogX && curX <= 0) continue;
-        if (lim.isLogY && curY <= 0) continue;
+        if (
+          curX === null || curY === null ||
+          curX === undefined || curY === undefined ||
+          !Number.isFinite(curX) || !Number.isFinite(curY)
+        ) {
+          prevPx = null;
+          prevPy = null;
+          continue;
+        }
+        if (lim.isLogX && curX <= 0) {
+          prevPx = null;
+          prevPy = null;
+          continue;
+        }
+        if (lim.isLogY && curY <= 0) {
+          prevPx = null;
+          prevPy = null;
+          continue;
+        }
 
         const px = lim.isLogX
           ? padLeft + ((Math.log10(curX) - lim.logXmin) / lim.logXSpan) * plotW
@@ -291,14 +469,35 @@
           ? padTop + plotH - ((Math.log10(curY) - lim.logYmin) / lim.logYSpan) * plotH
           : padTop + plotH - ((curY - lim.ymin) / lim.ySpan) * plotH;
 
-        if (px >= padLeft && px <= padLeft + plotW && py >= padTop && py <= padTop + plotH) {
-          pts.push({ x: px, y: py });
+        if (!Number.isFinite(px) || !Number.isFinite(py)) {
+          prevPx = null;
+          prevPy = null;
+          continue;
         }
+
+        if (prevPx !== null && prevPy !== null) {
+          const seg = clipSegment(prevPx, prevPy, px, py, clipXMin, clipYMin, clipXMax, clipYMax);
+          if (seg) {
+            const [sx0, sy0, sx1, sy1] = seg;
+            if (
+              lastEndX === null ||
+              Math.abs(sx0 - lastEndX) > 0.01 ||
+              Math.abs(sy0 - lastEndY) > 0.01
+            ) {
+              pathCmds.push(['M', sx0, sy0]);
+            }
+            pathCmds.push(['L', sx1, sy1]);
+            lastEndX = sx1;
+            lastEndY = sy1;
+          }
+        }
+        prevPx = px;
+        prevPy = py;
       }
 
-      if (pts.length > 1) {
-        elements.push(new fabric.Polyline(pts, {
-          fill: 'transparent',
+      if (pathCmds.length > 1) {
+        elements.push(new fabric.Path(pathCmds, {
+          fill: '',
           stroke: tColor,
           strokeWidth: 2,
           strokeDashArray: tDash,
@@ -362,10 +561,7 @@
     const style = cfg.style || {};
     const traceIds = binding.trace_ids || [];
 
-    const cardRect = new fabric.Rect({
-      left: 0, top: 0, width: w, height: h,
-      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
-    });
+    const cardRect = ES.widgets.createCardRect(cfg, pal);
     const elements = [cardRect];
 
     const axisFontSize = style.axis_font_size || 14;
@@ -405,7 +601,7 @@
 
     elements.push(new fabric.Rect({
       left: padLeft, top: padTop, width: plotW, height: plotH,
-      fill: pal.plot_bg || '#0A0A0C', stroke: pal.axis_line, strokeWidth: 1.2,
+      fill: style.plot_bg || pal.plot_bg || '#0A0A0C', stroke: pal.axis_line, strokeWidth: 1.2,
       selectable: false,
     }));
 
@@ -427,6 +623,7 @@
     }));
 
     drawPlotTracesAndLegend(elements, traceIds, lim, geom, pal, fontCfg, binding);
+    requestPlotLodIfNeeded(cfg, traceIds, lim, plotW);
 
     const group = new fabric.Group(elements, {
       left: x, top: y, width: w, height: h,
@@ -445,8 +642,41 @@
     return group;
   }
 
+  function getCachedTraceForPlot(traceRef, plotCfg, plotObj) {
+    const binding = plotCfg?.binding || {};
+    const snapId = binding.snapshot_id;
+    const resolved = ES.resolveTraceRef
+      ? ES.resolveTraceRef(traceRef, snapId)
+      : { snapshotId: state.activeSnapshotId, traceId: traceRef, trace: state.snapshot?.traces?.[traceRef] };
+    const baseTrace = resolved?.trace;
+    if (!baseTrace) return null;
+
+    const lim = plotObj?._currentLimits || computePlotLimits(binding, binding.trace_ids || []);
+    if (!lim) return baseTrace;
+
+    const rectW = Array.isArray(plotCfg?.rect) ? plotCfg.rect[2] : 800;
+    const style = plotCfg?.style || {};
+    const axisFontSize = style.axis_font_size || 14;
+    const padLeft = Math.max(78, axisFontSize * 4 + 20);
+    const plotW = plotObj?._currentLimits?.plotW || Math.max(50, rectW - padLeft - 24);
+
+    const lodKey = buildLodCacheKey(resolved.snapshotId, resolved.traceId || traceRef, binding, lim, plotW);
+    const lod = state.traceLodCache?.[lodKey];
+    if (lod && Array.isArray(lod.x_data) && Array.isArray(lod.y_data)) {
+      return {
+        ...baseTrace,
+        x_data: lod.x_data,
+        y_data: lod.y_data,
+        is_decimated: Boolean(lod.is_decimated),
+      };
+    }
+    return baseTrace;
+  }
+
   ES.plot = {
     computePlotLimits,
+    buildLodCacheKey,
+    getCachedTraceForPlot,
     drawPlotXAxis,
     drawPlotYAxis,
     drawPlotTracesAndLegend,

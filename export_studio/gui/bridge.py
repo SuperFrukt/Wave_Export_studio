@@ -34,6 +34,12 @@ from export_studio.template_schema import (
     WidgetType,
     ThemeMode,
 )
+from export_studio.engine.decimation import (
+    array_to_json_list,
+    compute_trace_stats,
+    decimate_trace_m4,
+    interpolate_trace_y,
+)
 from export_studio.engine.renderer import StudioRenderer
 from export_studio.engine.presets import (
     BUILTIN_PRESETS,
@@ -57,6 +63,8 @@ class StudioBridgeApi:
     """
 
     BASE_WINDOW_TITLE = "Export Studio — Мастер экспорта отчетов и изображений"
+    BRIDGE_DECIMATE_THRESHOLD = 8000
+    BRIDGE_OVERVIEW_BUCKETS = 2000
 
     def __init__(
         self,
@@ -85,6 +93,7 @@ class StudioBridgeApi:
         self.recent_projects = RecentProjectsStore(store_path=recent_projects_path)
         self.current_project_path: Optional[str] = os.path.abspath(project_path) if project_path else None
         self.current_editor_state: Dict[str, Any] = {}
+        self._trace_overview_cache: Dict[tuple, Dict[str, Any]] = {}
 
     def set_window(self, window: Any) -> None:
         """Сохранение ссылки на окно pywebview для диалогов."""
@@ -92,10 +101,185 @@ class StudioBridgeApi:
 
     # ── 1. ДАННЫЕ СНИМКА И ШАБЛОНА ──────────────────────────────────────────
 
+    def _serialize_trace_for_js(self, trace: TraceData) -> Dict[str, Any]:
+        """Сериализует кривую для Fabric.js с M4-обзором для больших массивов."""
+        import numpy as np
+
+        stats = compute_trace_stats(trace.x_data, trace.y_data)
+        data: Dict[str, Any] = {
+            "trace_id": trace.trace_id,
+            "name": trace.name,
+            "trace_type": trace.trace_type.value,
+            "x_unit": trace.x_unit,
+            "y_unit": trace.y_unit,
+            "x_label": trace.x_label,
+            "y_label": trace.y_label,
+            "color": trace.color,
+            "line_width": trace.line_width,
+            "line_style": trace.line_style,
+            "scale_x": trace.scale_x,
+            "scale_y": trace.scale_y,
+            "offset_x": trace.offset_x,
+            "offset_y": trace.offset_y,
+            "metadata": trace.metadata,
+            "points_count": stats.points_count,
+            "stats": stats.to_dict(),
+        }
+
+        if stats.points_count <= self.BRIDGE_DECIMATE_THRESHOLD:
+            data["x_data"] = array_to_json_list(trace.x_data)
+            data["y_data"] = array_to_json_list(trace.y_data)
+            data["rendered_points_count"] = stats.points_count
+            data["is_decimated"] = False
+            return data
+
+        x_arr = np.asarray(trace.x_data)
+        y_arr = np.asarray(trace.y_data)
+        try:
+            x_ptr = int(x_arr.__array_interface__["data"][0])
+            y_ptr = int(y_arr.__array_interface__["data"][0])
+            cache_key = (
+                trace.trace_id,
+                x_ptr,
+                y_ptr,
+                stats.points_count,
+                str(x_arr.dtype),
+                str(y_arr.dtype),
+                stats.xmin,
+                stats.xmax,
+                stats.ymin,
+                stats.ymax,
+                self.BRIDGE_OVERVIEW_BUCKETS,
+            )
+        except Exception:
+            cache_key = None
+
+        cached = self._trace_overview_cache.get(cache_key) if cache_key is not None else None
+        if cached is None:
+            dec = decimate_trace_m4(
+                x_arr,
+                y_arr,
+                target_buckets=self.BRIDGE_OVERVIEW_BUCKETS,
+            )
+            cached = {
+                "x_data": array_to_json_list(dec.x),
+                "y_data": array_to_json_list(dec.y),
+                "rendered_points_count": int(len(dec.x)),
+                "is_decimated": bool(dec.is_decimated),
+            }
+            if cache_key is not None:
+                if len(self._trace_overview_cache) >= 64:
+                    oldest_key = next(iter(self._trace_overview_cache))
+                    self._trace_overview_cache.pop(oldest_key, None)
+                self._trace_overview_cache[cache_key] = cached
+
+        data["x_data"] = cached["x_data"]
+        data["y_data"] = cached["y_data"]
+        data["rendered_points_count"] = cached["rendered_points_count"]
+        data["is_decimated"] = cached["is_decimated"]
+        return data
+
     def _serialize_snapshot(self, snap: ExportDataSnapshot) -> Dict[str, Any]:
-        snapshot_dict = snap.to_dict(compress_arrays=False)
-        snapshot_dict["variables"] = snap.get_variables_dict()
-        return snapshot_dict
+        return {
+            "version": "1.0",
+            "device": snap.device.to_dict(),
+            "session": snap.session.to_dict(),
+            "traces": {k: self._serialize_trace_for_js(t) for k, t in snap.traces.items()},
+            "cursors": {k: c.to_dict() for k, c in snap.cursors.items()},
+            "metrics": {k: m.to_dict() for k, m in snap.metrics.items()},
+            "images": snap.images,
+            "variables": snap.get_variables_dict(),
+        }
+
+    def _resolve_trace_ref(self, snapshot_id: Optional[str], trace_id: str) -> Optional[TraceData]:
+        """Разрешает ссылку на кривую (обычную 'ch1' или кросс-снимочную 'snap_2:ch1')."""
+        ref = str(trace_id or "")
+        if not ref:
+            return None
+        if ":" in ref:
+            sid, tid = ref.split(":", 1)
+            snap = self.snapshots.get(sid)
+            return snap.traces.get(tid) if snap else None
+        if snapshot_id and snapshot_id in self.snapshots:
+            return self.snapshots[snapshot_id].traces.get(ref)
+        if self.snapshot is not None:
+            return self.snapshot.traces.get(ref)
+        return None
+
+    def get_trace_lod(
+        self,
+        snapshot_id: Optional[str] = None,
+        trace_id: str = "",
+        xmin: Optional[float] = None,
+        xmax: Optional[float] = None,
+        width_px: float = 1600,
+        log_x: bool = False,
+        log_y: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Возвращает M4-децимированный (или полный для узкого окна) фрагмент кривой
+        для заданного видимого диапазона X и ширины графика в пикселях.
+        """
+        import math
+
+        trace = self._resolve_trace_ref(snapshot_id, trace_id)
+        if trace is None:
+            return {"success": False, "error": f"Кривая '{trace_id}' не найдена"}
+
+        def _opt_float(val: Any) -> Optional[float]:
+            if val is None or val == "":
+                return None
+            try:
+                fv = float(val)
+                return fv if math.isfinite(fv) else None
+            except (TypeError, ValueError):
+                return None
+
+        try:
+            w_val = float(width_px) if width_px is not None else 1600.0
+            if not math.isfinite(w_val) or w_val <= 0:
+                w_val = 1600.0
+        except (TypeError, ValueError):
+            w_val = 1600.0
+
+        target_buckets = max(256, min(4096, int(round(w_val * 1.5))))
+        try:
+            dec = decimate_trace_m4(
+                trace.x_data,
+                trace.y_data,
+                target_buckets=target_buckets,
+                x_min=_opt_float(xmin),
+                x_max=_opt_float(xmax),
+                log_x=bool(log_x),
+                log_y=bool(log_y),
+            )
+            return {
+                "success": True,
+                "x_data": array_to_json_list(dec.x),
+                "y_data": array_to_json_list(dec.y),
+                "points_count": dec.total_points,
+                "window_points_count": dec.window_points,
+                "rendered_points_count": int(len(dec.x)),
+                "is_decimated": bool(dec.is_decimated),
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def get_trace_y_at_x(
+        self,
+        snapshot_id: Optional[str] = None,
+        trace_id: str = "",
+        x_value: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Возвращает точное интерполированное значение Y(x) по исходному массиву кривой."""
+        trace = self._resolve_trace_ref(snapshot_id, trace_id)
+        if trace is None:
+            return {"success": False, "error": f"Кривая '{trace_id}' не найдена"}
+        try:
+            y_val = interpolate_trace_y(trace.x_data, trace.y_data, float(x_value))
+            return {"success": True, "y": y_val}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     def get_snapshot_data(self) -> Dict[str, Any]:
         """
@@ -201,6 +385,7 @@ class StudioBridgeApi:
 
         del self.snapshots[snapshot_id]
         self.snapshot_names.pop(snapshot_id, None)
+        self._trace_overview_cache.clear()
         if self.active_snapshot_id == snapshot_id:
             self.active_snapshot_id = next(iter(self.snapshots))
             self.snapshot = self.snapshots[self.active_snapshot_id]
@@ -258,6 +443,7 @@ class StudioBridgeApi:
                 "grid_major": pal.grid_color,
                 "grid_minor": pal.grid_color,
                 "axis_line": pal.plot_spine,
+                "plot_bg": pal.plot_bg,
                 "trace_colors": list(pal.trace_colors.values()) if isinstance(pal.trace_colors, dict) else list(pal.trace_colors),
             }
         return palettes
@@ -359,6 +545,7 @@ class StudioBridgeApi:
         """Сбрасывает текущий проект к новому макету (выбранный пресет или стандартный)."""
         self.current_project_path = None
         self.current_editor_state = {}
+        self._trace_overview_cache.clear()
         if preset_id and preset_id in BUILTIN_PRESETS:
             self.template = copy.deepcopy(get_preset(preset_id))
         else:
@@ -496,6 +683,7 @@ class StudioBridgeApi:
             self.active_snapshot_id = bundle.active_snapshot_id
             self.snapshot = bundle.snapshot
             self.template = bundle.template
+            self._trace_overview_cache.clear()
             self.current_project_path = os.path.abspath(file_path)
             self.current_editor_state = bundle.editor_state
             self.recent_projects.add(self.current_project_path, bundle.metadata.name)

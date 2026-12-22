@@ -685,6 +685,32 @@
       }, { expectedType: 'plot', rebuild: true });
     });
 
+    document.getElementById('propPlotBgColor')?.addEventListener('input', (e) => {
+      const color = e.target.value;
+      e.target.classList.remove('is-mixed');
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.plot_bg = color;
+        return 'rebuild';
+      }, { expectedType: 'plot', rebuild: true, skipInspector: true });
+    });
+
+    document.getElementById('btnResetPlotBg')?.addEventListener('click', () => {
+      const pal = ES.getPalette ? ES.getPalette(state.currentTheme) : {};
+      const defaultPlotBg = pal.plot_bg || '#0A0A0C';
+      const colorInput = document.getElementById('propPlotBgColor');
+      if (colorInput) {
+        colorInput.classList.remove('is-mixed');
+        colorInput.value = defaultPlotBg;
+      }
+      gs.applyToActive((m) => {
+        if (m.widgetConfig?.style) {
+          delete m.widgetConfig.style.plot_bg;
+        }
+        return 'rebuild';
+      }, { expectedType: 'plot', rebuild: true });
+    });
+
     document.getElementById('propPlotAxisFontSize').addEventListener('change', (e) => {
       const sz = parseInt(e.target.value, 10);
       if (isNaN(sz) || sz < 6 || sz > 72) return;
@@ -721,6 +747,37 @@
       gs.applyToActive((m) => {
         m.widgetConfig.style = m.widgetConfig.style || {};
         m.widgetConfig.style.axis_bold = checked;
+        return 'rebuild';
+      }, { expectedType: 'plot', rebuild: true });
+    });
+
+    document.getElementById('propPlotShowCursorLabels')?.addEventListener('change', (e) => {
+      const checked = e.target.checked;
+      gs.applyToActive((m) => {
+        m.widgetConfig.binding = m.widgetConfig.binding || {};
+        m.widgetConfig.binding.show_cursor_labels = checked;
+        return 'rebuild';
+      }, { expectedType: 'plot', rebuild: true });
+    });
+
+    document.getElementById('propPlotCursorFontSize')?.addEventListener('change', (e) => {
+      const sz = parseInt(e.target.value, 10);
+      if (isNaN(sz) || sz < 6 || sz > 36) return;
+      gs.applyToActive((m) => {
+        m.widgetConfig.binding = m.widgetConfig.binding || {};
+        m.widgetConfig.binding.cursor_font_size = sz;
+        return 'rebuild';
+      }, { expectedType: 'plot', rebuild: true });
+    });
+
+    document.getElementById('propPlotCursorLabelY')?.addEventListener('change', (e) => {
+      const raw = parseFloat(String(e.target.value).replace(',', '.'));
+      if (isNaN(raw)) return;
+      const val = Math.max(0.05, Math.min(1.0, raw));
+      e.target.value = val;
+      gs.applyToActive((m) => {
+        m.widgetConfig.binding = m.widgetConfig.binding || {};
+        m.widgetConfig.binding.cursor_label_y = val;
         return 'rebuild';
       }, { expectedType: 'plot', rebuild: true });
     });
@@ -800,6 +857,7 @@
         m.widgetConfig.style.text = val;
         m.widgetConfig.binding = m.widgetConfig.binding || {};
         m.widgetConfig.binding.template_string = val;
+        if (m.type !== 'textbox') return 'rebuild';
         m.text = replacePlaceholders(val);
       }, { expectedType: 'text', skipInspector: true });
     });
@@ -810,6 +868,7 @@
       gs.applyToActive((m) => {
         m.widgetConfig.style = m.widgetConfig.style || {};
         m.widgetConfig.style.font_size = sz;
+        if (m.type !== 'textbox') return 'rebuild';
         m.set('fontSize', sz);
       }, { expectedType: 'text', skipInspector: true });
     });
@@ -820,6 +879,7 @@
       gs.applyToActive((m) => {
         m.widgetConfig.style = m.widgetConfig.style || {};
         m.widgetConfig.style.text_color = color;
+        if (m.type !== 'textbox') return 'rebuild';
         m.set('fill', color);
       }, { expectedType: 'text', skipInspector: true });
     });
@@ -831,6 +891,7 @@
       gs.applyToActive((m) => {
         m.widgetConfig.style = m.widgetConfig.style || {};
         m.widgetConfig.style.font_family = val;
+        if (m.type !== 'textbox') return 'rebuild';
         m.set('fontFamily', val);
       }, { expectedType: 'text' });
     });
@@ -843,6 +904,7 @@
       gs.applyToActive((m) => {
         m.widgetConfig.style = m.widgetConfig.style || {};
         m.widgetConfig.style.font_weight = newVal;
+        if (m.type !== 'textbox') return 'rebuild';
         m.set('fontWeight', newVal);
       }, { expectedType: 'text' });
       const btn = document.getElementById('btnTextBold');
@@ -858,6 +920,7 @@
       gs.applyToActive((m) => {
         m.widgetConfig.style = m.widgetConfig.style || {};
         m.widgetConfig.style.font_style = newVal;
+        if (m.type !== 'textbox') return 'rebuild';
         m.set('fontStyle', newVal);
       }, { expectedType: 'text' });
       const btn = document.getElementById('btnTextItalic');
@@ -871,6 +934,7 @@
         const ok = gs.applyToActive((m) => {
           m.widgetConfig.style = m.widgetConfig.style || {};
           m.widgetConfig.style.alignment = align;
+          if (m.type !== 'textbox') return 'rebuild';
           m.set('textAlign', align);
         }, { expectedType: 'text' });
         if (!ok) return;
@@ -889,6 +953,7 @@
         const next = cur ? `${cur} ${val}` : val;
         m.widgetConfig.style.text = next;
         m.widgetConfig.binding.template_string = next;
+        if (m.type !== 'textbox') return 'rebuild';
         m.text = replacePlaceholders(next);
       }, { expectedType: 'text', updateInspector: true });
       e.target.value = '';
@@ -997,11 +1062,142 @@
     document.getElementById('btnLoadTemplate')?.addEventListener('click', () => ES.loadTemplateFile());
   }
 
+  function bindWidgetBorderBgEvents() {
+    const gs = ES.groupSelection;
+
+    document.getElementById('propWidgetBgEnabled')?.addEventListener('change', (e) => {
+      const checked = e.target.checked;
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.show_bg = checked;
+        m.widgetConfig.style.show_card = checked || Boolean(m.widgetConfig.style.show_border);
+        if (checked && m.widgetConfig.style.bg_opacity === 0) {
+          m.widgetConfig.style.bg_opacity = 1.0;
+        }
+        return 'rebuild';
+      }, { rebuild: true });
+    });
+
+    document.getElementById('propWidgetBgColor')?.addEventListener('input', (e) => {
+      const color = e.target.value;
+      e.target.classList.remove('is-mixed');
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.bg_color = color;
+        if (m.widgetConfig.style.show_bg === undefined && m.widgetType === 'text') {
+          m.widgetConfig.style.show_bg = true;
+          m.widgetConfig.style.show_card = true;
+        }
+        return 'rebuild';
+      }, { rebuild: true, skipInspector: true });
+    });
+
+    document.getElementById('btnResetWidgetBg')?.addEventListener('click', () => {
+      const pal = ES.getPalette ? ES.getPalette(state.currentTheme) : {};
+      const defaultBg = pal.bg_card || '#1A1A1E';
+      const el = document.getElementById('propWidgetBgColor');
+      if (el) {
+        el.classList.remove('is-mixed');
+        el.value = defaultBg;
+      }
+      gs.applyToActive((m) => {
+        if (m.widgetConfig?.style) delete m.widgetConfig.style.bg_color;
+        return 'rebuild';
+      }, { rebuild: true });
+    });
+
+    document.getElementById('propWidgetBgOpacity')?.addEventListener('input', (e) => {
+      const pct = Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0));
+      const lbl = document.getElementById('propWidgetBgOpacityVal');
+      if (lbl) lbl.textContent = `${pct}%`;
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.bg_opacity = pct / 100;
+        if (pct > 0 && m.widgetConfig.style.show_bg === undefined && m.widgetType === 'text') {
+          m.widgetConfig.style.show_bg = true;
+          m.widgetConfig.style.show_card = true;
+        }
+        return 'rebuild';
+      }, { rebuild: true, skipInspector: true });
+    });
+
+    document.getElementById('propWidgetBorderEnabled')?.addEventListener('change', (e) => {
+      const checked = e.target.checked;
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.show_border = checked;
+        if (checked && (!m.widgetConfig.style.border_width || m.widgetConfig.style.border_width <= 0)) {
+          m.widgetConfig.style.border_width = 1;
+        }
+        m.widgetConfig.style.show_card = checked || Boolean(m.widgetConfig.style.show_bg);
+        return 'rebuild';
+      }, { rebuild: true });
+    });
+
+    document.getElementById('propWidgetBorderColor')?.addEventListener('input', (e) => {
+      const color = e.target.value;
+      e.target.classList.remove('is-mixed');
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.border_color = color;
+        if (m.widgetConfig.style.show_border === undefined && m.widgetType === 'text') {
+          m.widgetConfig.style.show_border = true;
+          m.widgetConfig.style.border_width = m.widgetConfig.style.border_width || 1;
+          m.widgetConfig.style.show_card = true;
+        }
+        return 'rebuild';
+      }, { rebuild: true, skipInspector: true });
+    });
+
+    document.getElementById('btnResetWidgetBorder')?.addEventListener('click', () => {
+      const pal = ES.getPalette ? ES.getPalette(state.currentTheme) : {};
+      const defaultBorder = pal.border_card || '#2E2E36';
+      const el = document.getElementById('propWidgetBorderColor');
+      if (el) {
+        el.classList.remove('is-mixed');
+        el.value = defaultBorder;
+      }
+      gs.applyToActive((m) => {
+        if (m.widgetConfig?.style) delete m.widgetConfig.style.border_color;
+        return 'rebuild';
+      }, { rebuild: true });
+    });
+
+    document.getElementById('propWidgetBorderWidth')?.addEventListener('change', (e) => {
+      const bw = parseInt(e.target.value, 10);
+      if (isNaN(bw) || bw < 0 || bw > 20) return;
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.border_width = bw;
+        m.widgetConfig.style.show_border = bw > 0;
+        if (bw > 0) m.widgetConfig.style.show_card = true;
+        return 'rebuild';
+      }, { rebuild: true });
+    });
+
+    document.getElementById('propWidgetBorderStyle')?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (!val || val === gs.MIXED_VALUE) return;
+      e.target.classList.remove('is-mixed');
+      gs.applyToActive((m) => {
+        m.widgetConfig.style = m.widgetConfig.style || {};
+        m.widgetConfig.style.border_style = val;
+        if (m.widgetConfig.style.show_border === undefined && m.widgetType === 'text') {
+          m.widgetConfig.style.show_border = true;
+          m.widgetConfig.style.border_width = m.widgetConfig.style.border_width || 1;
+          m.widgetConfig.style.show_card = true;
+        }
+        return 'rebuild';
+      }, { rebuild: true });
+    });
+  }
+
   function setupEventListeners() {
     bindToolbarEvents();
     bindCanvasPropsEvents();
     bindContextMenuEvents();
     bindWidgetCommonEvents();
+    bindWidgetBorderBgEvents();
     bindPlotAndCursorEvents();
     bindTextAndMathEvents();
     bindMetricsTableEvents();

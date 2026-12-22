@@ -77,6 +77,9 @@ class PlotSpec:
     show_labels: bool = True
     show_legend: bool = False
     show_cursors: bool = True
+    show_cursor_labels: bool = False
+    cursor_font_size: int = 9
+    cursor_label_y: float = 0.96
     cursors: PlotCursorSpec = field(default_factory=PlotCursorSpec)
 
     @classmethod
@@ -108,6 +111,9 @@ class PlotSpec:
             show_labels=bool(binding.get("show_labels", True)),
             show_legend=bool(binding.get("show_legend", False)),
             show_cursors=bool(binding.get("show_cursors", True)),
+            show_cursor_labels=bool(binding.get("show_cursor_labels", False)),
+            cursor_font_size=max(6, min(36, int(binding.get("cursor_font_size", 9) or 9))),
+            cursor_label_y=max(0.05, min(1.0, float(binding.get("cursor_label_y", 0.96) if binding.get("cursor_label_y") is not None else 0.96))),
             cursors=PlotCursorSpec.from_dict(binding.get("cursors")),
         )
 

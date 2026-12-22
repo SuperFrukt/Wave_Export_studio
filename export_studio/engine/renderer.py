@@ -103,46 +103,129 @@ class StudioRenderer:
         for widget in sorted(template.widgets, key=lambda w: w.z_order):
             if not widget.visible:
                 continue
-            self._render_widget_card(draw, widget, palette)
+            self._render_widget_card(master_img, draw, widget, palette)
             renderer = self._widget_renderers.get(widget.widget_type)
             if renderer is not None:
                 renderer.render(ctx, widget)
 
         return master_img
 
+    @staticmethod
+    def _parse_hex_rgba(color: str, alpha_01: float) -> Tuple[int, int, int, int]:
+        a = max(0, min(255, int(round(alpha_01 * 255))))
+        s = (color or "").strip()
+        if s.startswith("#"):
+            h = s[1:]
+            if len(h) == 3:
+                h = "".join(c * 2 for c in h)
+            if len(h) == 6:
+                try:
+                    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a
+                except ValueError:
+                    pass
+        return 26, 26, 30, a
+
+    @staticmethod
+    def _draw_styled_border(
+        draw: ImageDraw.ImageDraw,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        color: str,
+        width: int,
+        border_style: str,
+        radius: int,
+    ) -> None:
+        if width <= 0:
+            return
+        style_key = (border_style or "solid").lower()
+        if style_key in ("solid", "-"):
+            if radius > 0:
+                draw.rounded_rectangle([x, y, x + w, y + h], radius=radius, fill=None, outline=color, width=width)
+            else:
+                draw.rectangle([x, y, x + w, y + h], fill=None, outline=color, width=width)
+            return
+
+        if style_key in ("dotted", ":"):
+            pattern = (max(2, width), max(4, width * 2))
+        elif style_key in ("dashdot", "-."):
+            pattern = (10, 4, max(2, width), 4)
+        else:  # dashed / --
+            pattern = (8, 5)
+
+        edges = [
+            ((x, y), (x + w, y)),
+            ((x + w, y), (x + w, y + h)),
+            ((x + w, y + h), (x, y + h)),
+            ((x, y + h), (x, y)),
+        ]
+        for (x1, y1), (x2, y2) in edges:
+            dx, dy = x2 - x1, y2 - y1
+            length = (dx * dx + dy * dy) ** 0.5
+            if length <= 0:
+                continue
+            ux, uy = dx / length, dy / length
+            pos = 0.0
+            idx = 0
+            while pos < length:
+                seg_len = pattern[idx % len(pattern)]
+                end_pos = min(length, pos + seg_len)
+                if idx % 2 == 0:
+                    sx, sy = x1 + ux * pos, y1 + uy * pos
+                    ex, ey = x1 + ux * end_pos, y1 + uy * end_pos
+                    draw.line([(sx, sy), (ex, ey)], fill=color, width=width)
+                pos = end_pos
+                idx += 1
+
     def _render_widget_card(
         self,
+        master_img: Image.Image,
         draw: ImageDraw.ImageDraw,
         widget: WidgetConfig,
         palette: ThemePalette,
     ) -> None:
-        """Отрисовка фоновой плашки виджета со скруглением и рамкой."""
-        # Текстовые виджеты в редакторе рисуются без карточки и заголовка (если show_card не включен явно)
+        """Отрисовка фоновой плашки виджета со скруглением, прозрачностью и стилем рамки."""
+        style = widget.style or {}
         default_card = widget.widget_type != WidgetType.TEXT
-        if not widget.style.get("show_card", default_card):
+        show_card = bool(style.get("show_card", default_card))
+        bg_enabled = bool(style.get("show_bg", show_card))
+        raw_bw = style.get("border_width", 1)
+        border_enabled = bool(style.get("show_border", show_card and (raw_bw is None or int(raw_bw) > 0)))
+        bg_opacity = float(style.get("bg_opacity", 1.0 if bg_enabled else 0.0))
+        bg_opacity = max(0.0, min(1.0, bg_opacity))
+
+        has_bg = bg_enabled and bg_opacity > 0.0
+        border_width = max(0, int(raw_bw if raw_bw is not None else 1)) if border_enabled else 0
+        has_border = border_enabled and border_width > 0
+
+        if not has_bg and not has_border and not show_card:
             return
 
         x, y, w, h = widget.rect
-        bg_color = widget.style.get("bg_color", palette.bg_widget)
-        border_color = widget.style.get("border_color", palette.border_widget)
-        border_width = int(widget.style.get("border_width", 1))
-        radius = int(widget.style.get("corner_radius", 6))
+        bg_color = style.get("bg_color", palette.bg_widget)
+        border_color = style.get("border_color", palette.border_widget)
+        border_style = str(style.get("border_style", "solid"))
+        radius = int(style.get("corner_radius", 6))
 
-        if radius > 0:
-            draw.rounded_rectangle(
-                [x, y, x + w, y + h],
-                radius=radius,
-                fill=bg_color,
-                outline=border_color,
-                width=border_width,
-            )
-        else:
-            draw.rectangle(
-                [x, y, x + w, y + h],
-                fill=bg_color,
-                outline=border_color,
-                width=border_width,
-            )
+        if has_bg:
+            if bg_opacity < 0.999:
+                patch = Image.new("RGBA", (max(1, w + 2), max(1, h + 2)), (0, 0, 0, 0))
+                p_draw = ImageDraw.Draw(patch)
+                rgba = self._parse_hex_rgba(bg_color, bg_opacity)
+                if radius > 0:
+                    p_draw.rounded_rectangle([0, 0, w, h], radius=radius, fill=rgba)
+                else:
+                    p_draw.rectangle([0, 0, w, h], fill=rgba)
+                master_img.alpha_composite(patch, (x, y))
+            else:
+                if radius > 0:
+                    draw.rounded_rectangle([x, y, x + w, y + h], radius=radius, fill=bg_color)
+                else:
+                    draw.rectangle([x, y, x + w, y + h], fill=bg_color)
+
+        if has_border:
+            self._draw_styled_border(draw, x, y, w, h, border_color, border_width, border_style, radius)
 
         if widget.title and widget.widget_type != WidgetType.TEXT:
             is_plot = widget.widget_type == WidgetType.PLOT

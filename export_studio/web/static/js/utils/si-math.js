@@ -256,26 +256,62 @@
     return `${freqHz.toFixed(1)} Гц`;
   }
 
+  function isFiniteNum(v) {
+    return v !== null && v !== undefined && typeof v === 'number' && Number.isFinite(v);
+  }
+
   function getTraceYAtX(trace, xTarget) {
-    if (!trace || !trace.x_data || !trace.y_data || trace.x_data.length === 0) return null;
+    if (!trace || !trace.x_data || !trace.y_data || trace.x_data.length === 0 || !isFiniteNum(xTarget)) return null;
     const xArr = trace.x_data;
     const yArr = trace.y_data;
-    const n = xArr.length;
-    if (xTarget <= xArr[0]) return yArr[0];
-    if (xTarget >= xArr[n - 1]) return yArr[n - 1];
+    const n = Math.min(xArr.length, yArr.length);
+    if (n === 0) return null;
+    if (xTarget <= xArr[0]) return isFiniteNum(yArr[0]) ? yArr[0] : null;
+    if (xTarget >= xArr[n - 1]) return isFiniteNum(yArr[n - 1]) ? yArr[n - 1] : null;
 
     let low = 0, high = n - 1;
     while (low <= high) {
       const mid = (low + high) >> 1;
-      if (xArr[mid] === xTarget) return yArr[mid];
-      if (xArr[mid] < xTarget) low = mid + 1;
+      const xm = xArr[mid];
+      if (!isFiniteNum(xm)) return null;
+      if (xm === xTarget) return isFiniteNum(yArr[mid]) ? yArr[mid] : null;
+      if (xm < xTarget) low = mid + 1;
       else high = mid - 1;
     }
-    const i0 = Math.max(0, high);
-    const i1 = Math.min(n - 1, low);
+    let i0 = Math.max(0, high);
+    let i1 = Math.min(n - 1, low);
+
+    if (!isFiniteNum(yArr[i0]) || !isFiniteNum(yArr[i1])) {
+      let li = i0;
+      let steps = 0;
+      while (li >= 0 && steps < 64 && (!isFiniteNum(xArr[li]) || !isFiniteNum(yArr[li]))) {
+        li--;
+        steps++;
+      }
+      let ri = i1;
+      steps = 0;
+      while (ri < n && steps < 64 && (!isFiniteNum(xArr[ri]) || !isFiniteNum(yArr[ri]))) {
+        ri++;
+        steps++;
+      }
+      const leftOk = li >= 0 && isFiniteNum(xArr[li]) && isFiniteNum(yArr[li]);
+      const rightOk = ri < n && isFiniteNum(xArr[ri]) && isFiniteNum(yArr[ri]);
+      if (leftOk && rightOk) {
+        i0 = li;
+        i1 = ri;
+      } else if (leftOk) {
+        return yArr[li];
+      } else if (rightOk) {
+        return yArr[ri];
+      } else {
+        return null;
+      }
+    }
+
     if (i0 === i1 || xArr[i1] === xArr[i0]) return yArr[i0];
     const t = (xTarget - xArr[i0]) / (xArr[i1] - xArr[i0]);
-    return yArr[i0] + t * (yArr[i1] - yArr[i0]);
+    const val = yArr[i0] + t * (yArr[i1] - yArr[i0]);
+    return Number.isFinite(val) ? val : null;
   }
 
   function replacePlaceholders(text, snapshot) {

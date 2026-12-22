@@ -185,7 +185,8 @@
         lbl.textContent = tr.name || tr.trace_id;
         const meta = document.createElement('span');
         meta.className = 'snapshot-item-meta';
-        meta.textContent = `${(tr.x_data || []).length} pts`;
+        const ptsCount = tr.points_count ?? (tr.x_data || []).length;
+        meta.textContent = `${Number(ptsCount).toLocaleString('ru-RU')} pts`;
         row.appendChild(dot);
         row.appendChild(lbl);
         row.appendChild(meta);
