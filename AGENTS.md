@@ -27,6 +27,7 @@
   * `index.html` и `static/style.css`: разметка и стили студии;
   * `static/app.js` и `static/js/`: модульная логика холста Fabric.js и IDE-оболочки (`core/state.js`, `core/logger.js`, `core/commands.js`, `utils/si-math.js`, `utils/decimation.js`, `canvas/viewport.js`, `canvas/interactions.js`, `widgets/common.js`, `widgets/plot.js`, `widgets/cursors.js`, `ui/diagnostics-modal.js`, `ui/menubar.js`, `ui/toolbar.js`, `ui/command-palette.js`, `ui/workbench.js`, `ui/group-selection.js`, `ui/inspector.js`, `ui/events.js`, `ui/panels/layers-panel.js`, `ui/panels/snapshot-panel.js`) через общий неймспейс `window.ExportStudio` (без сборщика и ES Modules для совместимости с `file://`);
   * `static/fabric.min.js`, `static/katex.min.js`, `static/katex.min.css`, `static/fonts/`: локальные вендорные библиотеки.
+* [`packaging/`](packaging/): Конфигурация релизной сборки Windows (`export_studio.spec` для PyInstaller `onedir`, `generate_icon.py` / `export_studio.ico`, `version_info.txt`, `build_release.py` с автоматическим `--self-check` и упаковкой `.zip`).
 * [`sample_snapshots/`](sample_snapshots/): Набор тестовых снимков и проектов (`.json`, `.csv`, `.esproj`) для ручной проверки.
 * [`tests/`](tests/): Набор модульных тестов `unittest` (всегда держим в 100% рабочем состоянии).
 

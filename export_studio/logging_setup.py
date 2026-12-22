@@ -332,7 +332,7 @@ def setup_logging(
                 _active_log_file = None
 
         want_console = bool(console or debug)
-        if want_console:
+        if want_console and sys.stderr is not None:
             if _console_handler is None:
                 ch = logging.StreamHandler()
                 ch.setFormatter(fmt)

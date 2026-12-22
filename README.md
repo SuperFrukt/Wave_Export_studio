@@ -102,6 +102,13 @@ python -m export_studio sample_snapshots/05_donor_project.esproj
 python -m export_studio --debug
 ```
 
+### 3. Сборка исполняемого файла (Windows)
+```powershell
+python -m pip install pyinstaller
+python packaging/build_release.py
+```
+Скрипт генерирует иконку (при необходимости), собирает `dist/ExportStudio/ExportStudio.exe` (`onedir`), копирует руководство и примеры, запускает автоматическую самопроверку `--self-check` и упаковывает портативный архив `dist/ExportStudio-v0.2.0-win64.zip`.
+
 ---
 
 ## 🔌 Интеграция в сторонние проекты
@@ -199,6 +206,7 @@ export_studio/
 ├── README.md                   # Обзор проекта и установка
 ├── USER_GUIDE.md               # Подробное руководство пользователя
 ├── requirements.txt            # Список зависимостей Python
+├── packaging/                  # Конфигурация релизной сборки Windows (build_release.py, .spec, .ico, version_info.txt)
 ├── sample_snapshots/           # Тестовые снимки (.json, .csv, .esproj) для ручной проверки
 ├── export_studio/              # Исходный код пакета
 │   ├── dto.py                  # DTO-модели измерительного снимка (чистые данные)

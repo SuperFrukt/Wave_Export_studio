@@ -8,6 +8,7 @@
 from __future__ import annotations
 import copy
 import os
+import sys
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -214,9 +215,23 @@ class ExportStudioWindow:
 
     @staticmethod
     def get_web_entry_path() -> str:
-        """Возвращает абсолютный путь к точке входа локального веб-интерфейса."""
+        """Возвращает абсолютный путь к точке входа локального веб-интерфейса (вкл. PyInstaller)."""
+        candidates = []
+        if getattr(sys, "frozen", False):
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(os.path.join(meipass, "export_studio", "web", "index.html"))
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "_internal", "export_studio", "web", "index.html"))
+            candidates.append(os.path.join(exe_dir, "export_studio", "web", "index.html"))
+
         web_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "web"))
-        return os.path.join(web_dir, "index.html")
+        candidates.append(os.path.join(web_dir, "index.html"))
+
+        for path in candidates:
+            if os.path.exists(path):
+                return path
+        return candidates[0]
 
     def run(self, debug: bool = False) -> None:
         """
